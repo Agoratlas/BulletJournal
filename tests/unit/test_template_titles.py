@@ -32,7 +32,9 @@ def test_extract_notebook_title_accepts_only_nonempty_string_literals(arguments,
     assert notebook_source.extract_notebook_title(f'import marimo\napp = marimo.App({arguments})\n') == expected
 
 
-def _provider(*, arguments='app_title="LLM summary"', title=None, override=False):
+def _provider(
+    *, arguments='app_title="LLM summary"', title=None, override=False, pipeline_title=None, pipeline_asset_title=None
+):
     source = f'import marimo\napp = marimo.App({arguments})\n'
     notebook = TemplateAsset(
         provider='test',
@@ -53,6 +55,8 @@ def _provider(*, arguments='app_title="LLM summary"', title=None, override=False
         'edges': [],
         'layout': [{'node_id': node['id'], 'x': 0, 'y': 0, 'w': 320, 'h': 220}],
     }
+    if pipeline_title is not None:
+        definition['title'] = pipeline_title
     pipeline = TemplateAsset(
         provider='test',
         kind='pipeline',
@@ -61,6 +65,7 @@ def _provider(*, arguments='app_title="LLM summary"', title=None, override=False
         ref='test/flow',
         path=None,
         origin_revision='test',
+        title=pipeline_asset_title,
         source_loader=lambda: json.dumps(definition),
     )
     return (
@@ -88,6 +93,17 @@ def test_catalog_uses_explicit_title_then_app_title_then_filename(monkeypatch, a
     service = TemplateService()
     assert service.get_template('test/llm_summary')['title'] == expected
     assert service.resolve_template_source('test/llm_summary').title == expected
+
+
+@pytest.mark.parametrize('title', ['LLM Summary', '[TikTok] URL analysis', 'LLM summary'])
+@pytest.mark.parametrize('provided_title', [False, True])
+def test_pipeline_catalog_preserves_json_and_provider_title_casing(monkeypatch, title, provided_title):
+    provider, _, _ = _provider(pipeline_title=title, pipeline_asset_title=title if provided_title else None)
+    monkeypatch.setattr('bulletjournal.services.template_service.discover_template_providers', lambda: [provider])
+    service = TemplateService()
+    assert service.get_template('test/flow')['title'] == title
+    assert service.resolve_pipeline_template('test/flow').title == title
+    assert next(item for item in service.list_templates() if item['ref'] == 'test/flow')['title'] == title
 
 
 @pytest.mark.parametrize('override', [False, True])
@@ -120,7 +136,9 @@ def test_pipeline_rejects_title_field_even_when_empty_or_nonstring(monkeypatch, 
 
 
 def test_pipeline_instantiation_uses_catalog_title_not_node_id(monkeypatch, tmp_path):
-    provider, _, _ = _provider()
+    provider, _, definition = _provider(pipeline_title='LLM Summary', pipeline_asset_title='LLM Summary')
+    definition['nodes'].append({'id': 'group', 'kind': 'organizer', 'title': 'LLM Summary'})
+    definition['layout'].append({'node_id': 'group', 'x': 0, 'y': 240, 'w': 320, 'h': 220})
     monkeypatch.setattr('bulletjournal.services.template_service.discover_template_providers', lambda: [provider])
     root = init_project_root(tmp_path / 'project').root
     with TestClient(create_app(project_path=root)) as client:
@@ -139,3 +157,5 @@ def test_pipeline_instantiation_uses_catalog_title_not_node_id(monkeypatch, tmp_
     node = next(node for node in snapshot['graph']['nodes'] if node['id'] == 'different_node_id_copy')
     assert node['title'] == 'LLM summary'
     assert next(item for item in snapshot['templates'] if item['ref'] == 'test/llm_summary')['title'] == node['title']
+    assert next(node for node in snapshot['graph']['nodes'] if node['id'] == 'group_copy')['title'] == 'LLM Summary'
+    assert next(item for item in snapshot['templates'] if item['ref'] == 'test/flow')['title'] == 'LLM Summary'

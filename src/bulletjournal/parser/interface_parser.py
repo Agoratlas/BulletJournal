@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import warnings
 from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING
@@ -16,7 +17,7 @@ from bulletjournal.domain.models import (
     Port,
     ValidationIssue,
 )
-from bulletjournal.domain.type_system import normalize_type_expr
+from bulletjournal.domain.type_system import dataset_types, normalize_type_expr
 from bulletjournal.parser.docs_parser import extract_notebook_docs_from_module
 from bulletjournal.parser.marimo_loader import iter_app_cells
 from bulletjournal.parser.source_hash import normalized_source_hash_text
@@ -68,6 +69,18 @@ def parse_notebook_contract(path: NotebookSource, node_id: str) -> ParsedNoteboo
         return _empty_contract(node_id=node_id, source_hash=source_hash, issues=issues)
 
     issues: list[ValidationIssue] = []
+    with warnings.catch_warnings(record=True) as discovery_warnings:
+        warnings.simplefilter('always', RuntimeWarning)
+        dataset_types()
+    for warning in discovery_warnings:
+        issues.append(
+            build_issue(
+                node_id=node_id,
+                severity=ValidationSeverity.WARNING,
+                code='dataset_provider_discovery',
+                message=str(warning.message),
+            )
+        )
     for statement_index, statement in enumerate(module.body):
         unparsable_issue = _unparsable_cell_issue(
             module, statement_index=statement_index, statement=statement, node_id=node_id
@@ -97,6 +110,15 @@ def parse_notebook_contract(path: NotebookSource, node_id: str) -> ParsedNoteboo
     exported_names: dict[str, int] = {}
     port_declaration_index = 0
     asset_declaration_index = 0
+    imports: dict[str, str] = {}
+    for imported in ast.walk(module):
+        if isinstance(imported, ast.Import):
+            for alias in imported.names:
+                imported_root = alias.name.split('.')[0]
+                imports[alias.asname or imported_root] = alias.name if alias.asname else imported_root
+        elif isinstance(imported, ast.ImportFrom) and imported.module and imported.level == 0:
+            for alias in imported.names:
+                imports[alias.asname or alias.name] = f'{imported.module}.{alias.name}'
     for cell in iter_app_cells(module):
         for statement in cell.body:
             alias_issue = _runtime_alias_issue(statement, node_id=node_id)
@@ -111,7 +133,7 @@ def parse_notebook_contract(path: NotebookSource, node_id: str) -> ParsedNoteboo
                         message='Artifact and asset declarations must appear at the top level of a cell body.',
                     )
                 )
-            parsed = _parse_statement(statement, node_id=node_id)
+            parsed = _parse_statement(statement, node_id=node_id, imports=imports)
             if parsed is None:
                 continue
             ports, declarations, new_issues = parsed
@@ -497,6 +519,7 @@ def _parse_statement(
     statement: ast.stmt,
     *,
     node_id: str,
+    imports: dict[str, str] | None = None,
 ) -> tuple[list[Port], list[AssetDeclaration], list[ValidationIssue]] | None:
     issues: list[ValidationIssue] = []
     if (
@@ -507,7 +530,7 @@ def _parse_statement(
         call = statement.value
         call_name = _artifact_call_name(call)
         if call_name == 'pull':
-            port, port_issues = _parse_pull(call, node_id=node_id)
+            port, port_issues = _parse_pull(call, node_id=node_id, imports=imports)
             issues.extend(port_issues)
             return ([port] if port else []), [], issues
         if call_name == 'pull_file':
@@ -537,7 +560,7 @@ def _parse_statement(
         call = statement.value
         call_name = _artifact_call_name(call)
         if call_name == 'push':
-            port, port_issues = _parse_push(call, node_id=node_id)
+            port, port_issues = _parse_push(call, node_id=node_id, imports=imports)
             issues.extend(port_issues)
             return ([port] if port else []), [], issues
         if call_name == 'push_file' and (call.args or any(item.arg == 'source' for item in call.keywords)):
@@ -603,7 +626,9 @@ def _parse_asset_push(call: ast.Call, *, node_id: str) -> tuple[AssetDeclaration
     )
 
 
-def _parse_pull(call: ast.Call, *, node_id: str) -> tuple[Port | None, list[ValidationIssue]]:
+def _parse_pull(
+    call: ast.Call, *, node_id: str, imports: dict[str, str] | None = None
+) -> tuple[Port | None, list[ValidationIssue]]:
     issues: list[ValidationIssue] = []
     kwargs = {item.arg: item.value for item in call.keywords if item.arg is not None}
     name = _literal_string(kwargs.get('name'))
@@ -612,7 +637,7 @@ def _parse_pull(call: ast.Call, *, node_id: str) -> tuple[Port | None, list[Vali
         return None, issues
     if not is_valid_artifact_name(name):
         issues.append(_literal_issue(node_id, 'name', invalid_artifact_name_message(name)))
-    data_type, type_warning = normalize_type_expr(kwargs.get('data_type'))
+    data_type, type_warning = normalize_type_expr(kwargs.get('data_type'), imports)
     if type_warning:
         issues.append(_type_warning(node_id, name))
     default_value, has_default, default_issue = _parse_default(kwargs.get('default'), node_id=node_id)
@@ -667,12 +692,14 @@ def _parse_pull_file(call: ast.Call, *, node_id: str) -> tuple[Port | None, list
     )
 
 
-def _parse_push(call: ast.Call, *, node_id: str) -> tuple[Port | None, list[ValidationIssue]]:
+def _parse_push(
+    call: ast.Call, *, node_id: str, imports: dict[str, str] | None = None
+) -> tuple[Port | None, list[ValidationIssue]]:
     kwargs = {item.arg: item.value for item in call.keywords if item.arg is not None}
     name = _literal_string(kwargs.get('name'))
     if name is None:
         return None, [_literal_issue(node_id, 'name', 'Output name must be a literal string.')]
-    data_type, type_warning = normalize_type_expr(kwargs.get('data_type'))
+    data_type, type_warning = normalize_type_expr(kwargs.get('data_type'), imports)
     issues: list[ValidationIssue] = []
     if not is_valid_artifact_name(name):
         issues.append(_literal_issue(node_id, 'name', invalid_artifact_name_message(name)))

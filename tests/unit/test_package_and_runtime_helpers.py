@@ -21,7 +21,7 @@ import bulletjournal.runtime.assets as runtime_assets
 import bulletjournal.runtime.context as runtime_context
 import bulletjournal.runtime.file_artifacts as file_artifacts
 import bulletjournal.storage as bulletjournal_storage
-import bulletjournal.templates as bulletjournal_templates
+import bulletjournal.templates as templates_package
 import bulletjournal.templates.builtin_provider as builtin_template_provider
 import bulletjournal.templates.registry as template_registry
 from bulletjournal.domain.enums import ArtifactRole, LineageMode
@@ -46,8 +46,8 @@ def test_lazy_package_exports_and_attribute_errors() -> None:
     assert bulletjournal.create_app is api_app_module.create_app
     assert bulletjournal_api.create_app is api_app_module.create_app
     assert bulletjournal_cli.app is importlib.import_module('bulletjournal.cli.app').app
-    assert bulletjournal_templates.builtin_templates is template_registry.builtin_templates
-    assert bulletjournal_templates.builtin_pipeline_templates is template_registry.builtin_pipeline_templates
+    assert templates_package.builtin_templates is template_registry.builtin_templates
+    assert templates_package.builtin_pipeline_templates is template_registry.builtin_pipeline_templates
     assert bulletjournal_storage.GraphStore is graph_store_module.GraphStore
     assert bulletjournal_storage.ObjectStore is object_store_module.ObjectStore
     assert bulletjournal_storage.ProjectPaths is project_fs_module.ProjectPaths

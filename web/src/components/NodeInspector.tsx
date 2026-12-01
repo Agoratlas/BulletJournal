@@ -7,7 +7,7 @@ import type { NodeActionItem } from '../appTypes'
 import type { ExecutionLogSummary, NodeRecord, ProjectSnapshot } from '../lib/types'
 import { ActionButtons } from './ActionButtons'
 import { Download, Pencil } from './Icons'
-import { TYPE_COLORS } from './PortLabel'
+import { typeColor } from '../lib/typeColors'
 import { SimpleMarkdown } from './SimpleMarkdown'
 
 function formatExecutionTimestamp(value: string): string {
@@ -358,7 +358,7 @@ export function NodeInspector({
             return (
               <div key={port.name} className={`inspector-port state-${state} ${isMissingRequired ? 'missing-required' : ''}`}>
                 <div className="inspector-port-heading">
-                  <span className="port-circle" style={{ backgroundColor: TYPE_COLORS[port.data_type] ?? TYPE_COLORS.object }} />
+                  <span className="port-circle" style={{ backgroundColor: typeColor(port.data_type, snapshot.type_catalog) }} />
                   <code>{port.name}</code>
                   <span className="inspector-port-type">{formatType(port.data_type)}</span>
                 </div>
@@ -380,7 +380,7 @@ export function NodeInspector({
             return (
               <div key={port.name} className={`inspector-port state-${state}`}>
                 <div className="inspector-port-heading">
-                  <span className="port-circle" style={{ backgroundColor: TYPE_COLORS[port.data_type] ?? TYPE_COLORS.object }} />
+                  <span className="port-circle" style={{ backgroundColor: typeColor(port.data_type, snapshot.type_catalog) }} />
                   <code>{port.name}</code>
                   <span className="inspector-port-type">{formatType(port.data_type)}</span>
                 </div>

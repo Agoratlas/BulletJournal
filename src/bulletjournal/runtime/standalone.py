@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from bulletjournal.domain.enums import LineageMode, NodeKind, ValidationSeverity
+from bulletjournal.domain.graph_bindings import resolve_input_binding
 from bulletjournal.domain.models import Edge, GraphData, NotebookInterface, Port
 from bulletjournal.execution.planner import downstream_closure
 from bulletjournal.parser.interface_parser import parse_notebook_contract, parse_notebook_interface
@@ -84,7 +85,17 @@ def _require_notebook_node(graph: GraphData, *, node_id: str):
 
 
 def _bindings_for_interface(graph: GraphData, interface: NotebookInterface) -> dict[str, Binding]:
-    return {port.name: _binding_for_port(graph.edges, interface.node_id, port) for port in interface.inputs}
+    bindings = {}
+    for port in interface.inputs:
+        source = resolve_input_binding(graph, node_id=interface.node_id, input_name=port.name)
+        bindings[port.name] = Binding(
+            source_node=source[0] if source else '',
+            source_artifact=source[1] if source else '',
+            data_type=port.data_type,
+            default=port.default,
+            has_default=port.has_default,
+        )
+    return bindings
 
 
 def _binding_for_port(edges: list[Edge], node_id: str, port: Port) -> Binding:

@@ -1,20 +1,23 @@
-import { PortLabel, TYPE_COLORS } from './PortLabel'
+import { PortLabel } from './PortLabel'
+import { typeColor } from '../lib/typeColors'
+import type { TypeCatalog } from '../lib/types'
 
 type PortPillProps = {
   name: string
   label?: string | null
   dataType: string
+  typeCatalog?: TypeCatalog
   side: 'input' | 'output'
   compact?: boolean
 }
 
-export function PortPill({ name, label, dataType, side, compact = false }: PortPillProps) {
-  const typeColor = TYPE_COLORS[dataType] ?? TYPE_COLORS.object
+export function PortPill({ name, label, dataType, typeCatalog, side, compact = false }: PortPillProps) {
+  const color = typeColor(dataType, typeCatalog)
 
   return (
     <div className={`port-pill port-pill-${side} ${compact ? 'compact' : ''}`}>
-      <span className="port-circle" style={{ backgroundColor: typeColor }} />
-      <PortLabel name={name} label={label} dataType={dataType} className="port-copy" />
+      <span className="port-circle" style={{ backgroundColor: color }} />
+      <PortLabel name={name} label={label} dataType={dataType} typeCatalog={typeCatalog} className="port-copy" />
     </div>
   )
 }

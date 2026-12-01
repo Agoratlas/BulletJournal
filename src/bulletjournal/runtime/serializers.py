@@ -12,11 +12,16 @@ from typing import Any
 import pandas as pd
 
 from bulletjournal.config import IMAGE_PREVIEW_MAX_BYTES, MAX_PREVIEW_COLS, MAX_PREVIEW_ROWS, MAX_SIMPLE_PREVIEW_CHARS
+from bulletjournal.datasets import Dataset, DatasetValidationError, read_dataset, write_dataset
 from bulletjournal.domain.enums import StorageKind
-from bulletjournal.domain.type_system import CANONICAL_TYPES
+from bulletjournal.domain.type_system import CANONICAL_TYPES, dataset_types, normalize_runtime_type
 
 
 def serialize_value(value: Any, data_type: str) -> dict[str, Any]:
+    if not isinstance(data_type, str):
+        if value is not None:
+            validate_runtime_value_type(value, data_type, operation='export')
+        data_type = normalize_runtime_type(data_type)
     if value is None:
         payload = b'null'
         return {
@@ -28,6 +33,28 @@ def serialize_value(value: Any, data_type: str) -> dict[str, Any]:
             'preview': {'kind': 'empty'},
         }
     validate_runtime_value_type(value, data_type, operation='export')
+    if isinstance(value, Dataset):
+        buffer = io.BytesIO()
+        try:
+            write_dataset(value, buffer)
+        except DatasetValidationError as exc:
+            raise exc.with_context(type(value).__name__, f'artifact export (declared {data_type})') from exc
+        except Exception as exc:
+            exc.add_note(f'Artifact export: declared {data_type}, concrete {type(value).__name__}.')
+            raise
+        concrete_type = type(value).__name__
+        return {
+            'bytes': buffer.getvalue(),
+            'storage_kind': StorageKind.PARQUET.value,
+            'data_type': concrete_type,
+            'preview': {
+                **_dataframe_preview(value.df),
+                'data_type': concrete_type,
+                'tabular': True,
+                'description': value.describe(),
+            },
+            'extension': '.parquet',
+        }
     if data_type in {'int', 'float', 'bool', 'str', 'list', 'dict'}:
         payload = json.dumps(value, ensure_ascii=False).encode('utf-8')
         preview = {
@@ -94,11 +121,25 @@ def serialize_value(value: Any, data_type: str) -> dict[str, Any]:
 
 
 def deserialize_value(payload: bytes, data_type: str) -> Any:
+    if not isinstance(data_type, str):
+        data_type = normalize_runtime_type(data_type)
     value: Any
     if payload == b'null':
         return None
     if data_type in {'int', 'float', 'bool', 'str', 'list', 'dict'}:
         value = json.loads(payload.decode('utf-8'))
+    elif data_type in dataset_types() or (
+        payload.startswith(b'PAR1') and data_type not in {'pandas.DataFrame', 'pandas.Series'}
+    ):
+        try:
+            value = read_dataset(io.BytesIO(payload))
+            if type(value).__name__ != data_type:
+                raise TypeError(f'Dataset payload type mismatch: recorded {data_type}, decoded {type(value).__name__}.')
+        except DatasetValidationError as exc:
+            raise exc.with_context(exc.dataset_type or data_type, 'artifact import') from exc
+        except Exception as exc:
+            exc.add_note(f'Artifact import: recorded concrete type {data_type}. Check installed dataset providers.')
+            raise
     elif data_type == 'pandas.DataFrame':
         value = pd.read_parquet(io.BytesIO(payload))
     elif data_type == 'pandas.Series':
@@ -251,6 +292,9 @@ def validate_runtime_value_type(value: Any, data_type: Any, *, operation: str) -
 
 def _value_matches_declared_type(value: Any, data_type: Any) -> bool:
     if isinstance(data_type, str):
+        dataset_class = dataset_types().get(data_type)
+        if dataset_class is not None:
+            return isinstance(value, dataset_class)
         if data_type in CANONICAL_TYPES:
             return _value_matches_canonical_data_type(value, data_type)
         runtime_name = _runtime_type_name(value)

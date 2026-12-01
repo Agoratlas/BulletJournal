@@ -469,10 +469,66 @@ class ProjectService:
             issues=[],
         )
 
-    def validation_issues(self, *, node_id: str | None = None, include_dismissed: bool = False) -> list[dict[str, Any]]:
-        return self.require_project().state_db.list_validation_issues(
-            node_id=node_id, include_dismissed=include_dismissed
-        )
+    def validation_issues(
+        self, *, node_id: str | None = None, include_dismissed: bool = False, graph: GraphData | None = None
+    ) -> list[dict[str, Any]]:
+        from bulletjournal.domain.type_system import type_compatibility
+        from bulletjournal.parser.validation import build_issue
+
+        issues = [
+            issue
+            for issue in self.require_project().state_db.list_validation_issues(
+                node_id=node_id, include_dismissed=include_dismissed
+            )
+            if issue.get('code') != 'conditional_edge_types'
+        ]
+        graph = self.graph() if graph is None else graph
+        if not graph.edges:
+            return issues
+        interfaces = self.interfaces_by_node(graph, validation=[])
+        for edge in graph.edges:
+            if node_id is not None and edge.target_node != node_id:
+                continue
+            source = next(
+                (
+                    port['data_type']
+                    for port in interfaces.get(edge.source_node, {}).get('outputs', [])
+                    if port['name'] == edge.source_port
+                ),
+                None,
+            )
+            target = next(
+                (
+                    port['data_type']
+                    for port in interfaces.get(edge.target_node, {}).get('inputs', [])
+                    if port['name'] == edge.target_port
+                ),
+                None,
+            )
+            if source is None or target is None:
+                continue
+            compatibility = type_compatibility(source, target)
+            if compatibility != 'incompatible':
+                continue
+            issues.append(
+                build_issue(
+                    node_id=edge.target_node,
+                    severity=ValidationSeverity.ERROR,
+                    code='incompatible_edge_types',
+                    message=(
+                        f'Connection `{edge.source_node}.{edge.source_port}` ({source}) to '
+                        f'`{edge.target_node}.{edge.target_port}` ({target}): '
+                        'Declared types are incompatible; wiring has been retained.'
+                    ),
+                    details={
+                        'edge_id': edge.id,
+                        'compatibility': compatibility,
+                        'source_type': source,
+                        'target_type': target,
+                    },
+                ).to_dict()
+            )
+        return issues
 
     def notices(self) -> list[dict[str, Any]]:
         notices = [
@@ -629,7 +685,7 @@ class ProjectService:
     def snapshot(self, *, include_details: bool = True) -> dict[str, Any]:
         project = self.require_project()
         graph = project.graph_store.read()
-        validation = self.validation_issues()
+        validation = self.validation_issues(graph=graph)
         interfaces = self.interfaces_by_node(graph, validation=validation)
         validation_errors_by_node: dict[str, bool] = {}
         for issue in validation:
@@ -735,6 +791,7 @@ class ProjectService:
         notices = sorted([*validation, *project.state_db.list_persistent_notices()], key=_notice_sort_key)
         return {
             'server_time': utc_now_iso(),
+            'type_catalog': self.installed_type_catalog(),
             'project': {
                 'project_id': project.metadata.project_id,
                 'title': project.metadata.title,
@@ -828,11 +885,18 @@ class ProjectService:
         project = self.require_project()
         return {
             'project_id': project.metadata.project_id,
+            'type_catalog': self.installed_type_catalog(),
             'created_at': project.metadata.created_at,
             'root': str(project.paths.root),
             'project_root': str(project.paths.root),
             'title': project.metadata.title,
         }
+
+    @staticmethod
+    def installed_type_catalog() -> list[dict[str, Any]]:
+        from bulletjournal.domain.type_system import type_catalog
+
+        return type_catalog()
 
     def project_status(self) -> dict[str, Any]:
         project = self.require_project()

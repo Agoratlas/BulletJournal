@@ -11,7 +11,9 @@ from bulletjournal.assets.collection_utils import collection_child_definition, c
 from bulletjournal.assets.group_normalization import normalize_group_normalization
 from bulletjournal.assets.prepare_utils import ALLOWED_PAGE_SIZES, backing_dataset_object
 from bulletjournal.assets.registry import asset_registration_for_type_id
+from bulletjournal.datasets import Dataset
 from bulletjournal.domain.errors import InvalidRequestError, NotFoundError
+from bulletjournal.domain.type_system import is_tabular
 
 MAX_PREPARED_RESPONSE_BYTES = 1_000_000
 
@@ -50,7 +52,7 @@ class AssetPrepareService:
             raise InvalidRequestError('The DataFrame changed. Refresh the preview before downloading.')
         dataset_path = None
         if artifact:
-            if head.get('data_type') != 'pandas.DataFrame':
+            if not is_tabular(head.get('data_type')):
                 raise InvalidRequestError('Parquet preview export requires a DataFrame.')
             default_modifiers = {'page': {'index': 0, 'size': 10}, 'sort': [], 'filters': []}
             artifact_hash = str(head['artifact_hash'])
@@ -82,9 +84,16 @@ class AssetPrepareService:
             expires_at=(datetime.now(tz=UTC) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
         )
         try:
+            dataframe = None
             if not is_empty:
-                dataset_path = project.object_store.load_file_path(artifact_hash)
-            frame, resolved_modifiers = dataframe_view(dataset_path, default_modifiers, modifier_overrides)
+                if artifact and head.get('data_type') != 'pandas.DataFrame':
+                    value = project.object_store.load_value(artifact_hash, str(head['data_type']))
+                    dataframe = value.df if isinstance(value, Dataset) else None
+                else:
+                    dataset_path = project.object_store.load_file_path(artifact_hash)
+            frame, resolved_modifiers = dataframe_view(
+                dataset_path, default_modifiers, modifier_overrides, dataframe=dataframe
+            )
             page = resolved_modifiers['page']
             buffer = io.BytesIO()
             table = frame.slice(page['index'] * page['size'], page['size']).collect().to_arrow()
@@ -239,7 +248,7 @@ class AssetPrepareService:
         current_version_id = head.get('current_version_id')
         if current_version_id is None or head.get('artifact_hash') is None:
             raise InvalidRequestError(f'Artifact `{node_id}/{artifact_name}` has not been produced yet.')
-        if head.get('data_type') != 'pandas.DataFrame':
+        if not is_tabular(head.get('data_type')):
             raise InvalidRequestError(f'Artifact `{node_id}/{artifact_name}` is not a DataFrame.')
         if not isinstance(modifier_overrides, dict) or not isinstance(transient_modifiers, dict):
             raise InvalidRequestError('DataFrame modifiers must be objects.')
@@ -262,6 +271,10 @@ class AssetPrepareService:
             expires_at=(datetime.now(tz=UTC) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
         )
         try:
+            dataframe = None
+            if head.get('data_type') != 'pandas.DataFrame' and dataset_path is not None:
+                value = project.object_store.load_value(artifact_hash, str(head['data_type']))
+                dataframe = value.df if isinstance(value, Dataset) else None
             payloads, resolved_modifiers = prepare_dataframe(
                 dataset_path=dataset_path,
                 definition={},
@@ -273,6 +286,7 @@ class AssetPrepareService:
                 },
                 modifier_overrides=modifier_overrides,
                 transient_modifiers=transient_modifiers,
+                dataframe=dataframe,
             )
         finally:
             project.state_db.release_object_lease(lease_id)

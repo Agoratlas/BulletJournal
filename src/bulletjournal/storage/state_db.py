@@ -2545,6 +2545,8 @@ class StateDB:
 
     @staticmethod
     def _row_to_artifact(row: sqlite3.Row) -> dict[str, Any]:
+        from bulletjournal.domain.type_system import is_tabular
+
         return {
             'node_id': row['node_id'],
             'artifact_name': row['artifact_name'],
@@ -2563,6 +2565,7 @@ class StateDB:
             'warnings': [] if row['warning_json'] is None else json.loads(str(row['warning_json'])),
             'storage_kind': row['storage_kind'],
             'data_type': row['data_type'],
+            'tabular': is_tabular(row['data_type']),
             'size_bytes': row['size_bytes'],
             'extension': row['extension'],
             'mime_type': row['mime_type'],

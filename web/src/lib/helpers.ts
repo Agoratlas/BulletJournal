@@ -89,6 +89,13 @@ export function artifactsForDisplay(snapshot: ProjectSnapshot, artifacts: Artifa
   })
 }
 
+export function removedOrganizerPortKeys(previousPorts: Array<{ key: string }>, nextPorts: Array<{ key: string }>): string[] {
+  const nextKeys = new Set(nextPorts.map((port) => port.key))
+  // A lane's stable key is its port identity; its label/type can change without
+  // discarding wiring. Compatibility diagnostics belong to the backend.
+  return previousPorts.filter((port) => !nextKeys.has(port.key)).map((port) => port.key)
+}
+
 export function artifactFor(snapshot: ProjectSnapshot, nodeId: string, artifactName: string): ArtifactRecord | undefined {
   return snapshot.artifacts.find(
     (artifact) => artifact.node_id === nodeId && artifact.artifact_name === artifactName,

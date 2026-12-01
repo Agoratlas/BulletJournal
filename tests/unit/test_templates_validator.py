@@ -216,6 +216,55 @@ def test_validate_pipeline_template_accepts_valid_constant_pipeline(
     assert validator.validate_pipeline_template(template, notebook_paths_by_ref={'consumer.py': consumer_path}) == []
 
 
+def test_validate_pipeline_template_trusts_conditional_dataset_edges(tmp_path):
+    from bulletjournal.datasets import Dataset, Schema, register_dataset_type
+
+    @register_dataset_type
+    class PipelineTable(Dataset):
+        schema = Schema()
+
+    @register_dataset_type
+    class PipelineNarrowTable(PipelineTable):
+        schema = Schema()
+
+    template = tmp_path / 'pipeline.json'
+    _write_json(
+        template,
+        {
+            'nodes': [
+                {
+                    'id': 'source',
+                    'title': 'Source',
+                    'kind': 'organizer',
+                    'ui': {
+                        'organizer_ports': [
+                            {'key': 'table', 'name': 'Table', 'data_type': 'PipelineTable'},
+                        ]
+                    },
+                },
+                {
+                    'id': 'target',
+                    'title': 'Target',
+                    'kind': 'organizer',
+                    'ui': {
+                        'organizer_ports': [
+                            {'key': 'table', 'name': 'Table', 'data_type': 'PipelineNarrowTable'},
+                        ]
+                    },
+                },
+            ],
+            'edges': [
+                {'source_node': 'source', 'source_port': 'table', 'target_node': 'target', 'target_port': 'table'}
+            ],
+            'layout': [
+                {'node_id': 'source', 'x': 0, 'y': 0, 'w': 100, 'h': 100},
+                {'node_id': 'target', 'x': 100, 'y': 0, 'w': 100, 'h': 100},
+            ],
+        },
+    )
+    assert validator.validate_pipeline_template(template) == []
+
+
 def test_validate_pipeline_template_accepts_prepopulated_json_constant(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

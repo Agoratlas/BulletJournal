@@ -8,6 +8,11 @@ from bulletjournal.domain.errors import UnauthorizedError
 router = APIRouter(tags=['project'])
 
 
+@router.get('/types')
+def get_types(request: Request):
+    return request.app.state.container.project_service.installed_type_catalog()
+
+
 @router.get('/project')
 def get_project(request: Request):
     container = request.app.state.container

@@ -124,6 +124,7 @@ def prepare_dataframe(
     default_modifiers: dict[str, Any],
     modifier_overrides: dict[str, Any],
     transient_modifiers: dict[str, Any],
+    dataframe: pd.DataFrame | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     del transient_modifiers
     max_text_lines = modifier_overrides.get(
@@ -131,7 +132,9 @@ def prepare_dataframe(
     )
     if isinstance(max_text_lines, bool) or not isinstance(max_text_lines, int) or not 1 <= max_text_lines <= 10:
         raise InvalidRequestError('DataFrame max_text_lines must be an integer from 1 to 10.')
-    table_frame, resolved_modifiers = dataframe_view(dataset_path, default_modifiers, modifier_overrides)
+    table_frame, resolved_modifiers = dataframe_view(
+        dataset_path, default_modifiers, modifier_overrides, dataframe=dataframe
+    )
     schema = table_frame.collect_schema()
     column_names = list(schema.names())
     column_id_map = {str(name): name for name in column_names}
@@ -159,8 +162,21 @@ def dataframe_view(
     dataset_path: Path | None,
     default_modifiers: dict[str, Any],
     modifier_overrides: dict[str, Any],
+    *,
+    dataframe: pd.DataFrame | None = None,
 ) -> tuple[pl.LazyFrame, dict[str, Any]]:
-    frame = pl.LazyFrame() if dataset_path is None else pl.scan_parquet(dataset_path)
+    if dataframe is not None:
+        # Container cells are presentation values, not Arrow structs/maps. This
+        # also supports dictionaries with non-string keys in typed datasets.
+        display = dataframe.copy()
+        for name in display.columns:
+            if display[name].dtype == object:
+                display[name] = display[name].map(
+                    lambda value: repr(value) if isinstance(value, list | dict) else value
+                )
+        frame = pl.from_pandas(display).lazy()
+    else:
+        frame = pl.LazyFrame() if dataset_path is None else pl.scan_parquet(dataset_path)
     schema = frame.collect_schema()
     column_id_map = {str(name): name for name in schema.names()}
     resolved_page = resolve_page(default_modifiers, modifier_overrides)

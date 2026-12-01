@@ -16,7 +16,7 @@ from bulletjournal.domain.graph_rules import (
     validate_unique_target_ports,
 )
 from bulletjournal.domain.models import Edge, Node, Port
-from bulletjournal.domain.type_system import types_compatible
+from bulletjournal.domain.type_system import type_compatibility
 from bulletjournal.parser.interface_parser import parse_notebook_contract, parse_notebook_interface
 from bulletjournal.parser.validation import build_issue
 from bulletjournal.runtime.serializers import validate_runtime_value_type
@@ -324,7 +324,8 @@ def validate_pipeline_template_definition(
                 ).to_dict()
             )
             continue
-        if not types_compatible(source_type, target_type):
+        compatibility = type_compatibility(source_type, target_type)
+        if compatibility == 'incompatible':
             issues.append(
                 build_issue(
                     node_id=node_id,
@@ -337,7 +338,7 @@ def validate_pipeline_template_definition(
                 ).to_dict()
             )
 
-    if issues:
+    if any(issue.get('severity') == ValidationSeverity.ERROR.value for issue in issues):
         return sorted(
             issues,
             key=lambda item: (str(item.get('severity')), str(item.get('code')), str(item.get('message'))),

@@ -1,4 +1,6 @@
-import type { ArtifactRecord, AssetRecord } from '../lib/types'
+import type { ArtifactRecord, AssetRecord, TypeCatalog } from '../lib/types'
+import { isTabularArtifact } from '../lib/typeCompatibility'
+import { typeColor } from '../lib/typeColors'
 import { formatBytes, formatTimestamp, formatType } from '../lib/helpers'
 import { DATAFRAME_CSV_DOWNLOAD_MAX_BYTES, artifactEndpoint } from '../lib/appHelpers'
 import { ArtifactPreviewPanel } from './ArtifactPreview'
@@ -6,15 +8,16 @@ import { Download } from './Icons'
 import { DataFrameAssetPanel } from '../assets/panels/DataFrameAssetPanel'
 import { prepareArtifactDataFrame } from '../lib/api'
 
-export function ArtifactCard({ artifact }: { artifact: ArtifactRecord }) {
+export function ArtifactCard({ artifact, typeCatalog }: { artifact: ArtifactRecord; typeCatalog?: TypeCatalog }) {
   const downloadHref = artifactEndpoint(artifact, 'download')
   const imageSrc = artifact.preview?.kind === 'file' && artifact.preview.mime_type?.startsWith('image/')
     && artifact.preview.image_inline
     ? `${artifactEndpoint(artifact, 'content')}?version=${encodeURIComponent(artifact.artifact_hash ?? String(artifact.current_version_id ?? ''))}`
     : null
-  const isDataFrame = artifact.data_type === 'pandas.DataFrame'
+  const isDataFrame = isTabularArtifact(artifact, typeCatalog)
+  const description = artifact.dataset_description ?? (artifact.preview?.kind === 'dataframe' ? artifact.preview.description : null)
   const canDownloadCsv = isDataFrame && (artifact.size_bytes ?? 0) <= DATAFRAME_CSV_DOWNLOAD_MAX_BYTES
-  const csvDisabledReason = canDownloadCsv ? null : 'Tabular export is limited to DataFrame artifacts up to 100 MB.'
+  const csvDisabledReason = canDownloadCsv ? null : 'Tabular export is limited to artifacts up to 100 MB.'
   const csvDownloadHref = `${downloadHref}?format=csv`
   const xlsxDownloadHref = `${downloadHref}?format=xlsx`
   const defaultDownloadLabel = artifact.extension?.toLowerCase() ?? 'file'
@@ -64,7 +67,7 @@ export function ArtifactCard({ artifact }: { artifact: ArtifactRecord }) {
           <div className="artifact-title-row">
             <span className={`artifact-status-dot is-${artifact.state}`} aria-label={artifact.state} />
             <strong className="artifact-identifier">{artifact.node_id}/{artifact.artifact_name}</strong>
-            <span className="artifact-type">{formatType(artifact.data_type ?? 'unknown')}</span>
+            <span className="artifact-type" style={{ color: typeColor(artifact.data_type ?? 'unknown', typeCatalog) }}>{formatType(artifact.data_type ?? 'unknown')}</span>
           </div>
         </div>
         <div className="artifact-download-actions">
@@ -102,6 +105,13 @@ export function ArtifactCard({ artifact }: { artifact: ArtifactRecord }) {
           frameVariant="inline"
         />
       ) : <ArtifactPreviewPanel preview={artifact.preview} imageSrc={imageSrc} />}
+      {description ? (
+        <details className="artifact-description">
+          <summary>Dataset description</summary>
+          <p>Parquet downloads preserve this description. CSV and Excel exports are ordinary tables and do not preserve the dataset type, column specifications, or annotations.</p>
+          <pre>{JSON.stringify(description, null, 2)}</pre>
+        </details>
+      ) : null}
       <div className="artifact-meta-grid">
         <span>Created: {formatTimestamp(artifact.created_at)}</span>
         <span>Size: {formatBytes(artifact.size_bytes)}</span>

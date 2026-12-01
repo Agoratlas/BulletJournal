@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from 'react'
 import type { NotebookDraftInput } from '../lib/notebookDrafts'
 import { Modal } from './Dialogs'
-import { TYPE_COLORS } from './PortLabel'
+import { typeColor } from '../lib/typeColors'
+import type { TypeCatalog } from '../lib/types'
 import { formatType } from '../lib/helpers'
 
-export function NotebookInputDialog({ input, existingIds, onClose, onSave }: {
+export function NotebookInputDialog({ input, typeCatalog, existingIds, onClose, onSave }: {
   input: NotebookDraftInput
+  typeCatalog?: TypeCatalog
   existingIds: string[]
   onClose: () => void
   onSave: (input: NotebookDraftInput) => void
@@ -24,7 +26,7 @@ export function NotebookInputDialog({ input, existingIds, onClose, onSave }: {
   }
 
   return (
-    <Modal title={<span className="notebook-input-dialog-title">Add notebook input<span className="port-type-label"><span className="port-type-dot" style={{ backgroundColor: TYPE_COLORS[input.dataType] ?? TYPE_COLORS.object }} aria-hidden="true" /><span>{formatType(input.dataType)}</span></span></span>} onClose={onClose} contentClassName="notebook-input-dialog">
+    <Modal title={<span className="notebook-input-dialog-title">Add notebook input<span className="port-type-label"><span className="port-type-dot" style={{ backgroundColor: typeColor(input.dataType, typeCatalog) }} aria-hidden="true" /><span>{formatType(input.dataType)}</span></span></span>} onClose={onClose} contentClassName="notebook-input-dialog">
       <form className="form-grid" onSubmit={submit}>
         <label>
           <span>Artifact ID</span>

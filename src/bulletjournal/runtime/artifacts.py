@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, overload
 
 from bulletjournal.domain.enums import ArtifactRole
+from bulletjournal.domain.type_system import normalize_runtime_type
 from bulletjournal.runtime.context import current_runtime_context
 from bulletjournal.runtime.file_artifacts import FilePushHandle
 from bulletjournal.runtime.files import FileSnapshot, capture
@@ -138,18 +139,4 @@ def push_file(
 
 
 def _normalize_runtime_type(data_type: Any) -> str:
-    if isinstance(data_type, str):
-        return data_type if data_type in {'int', 'float', 'bool', 'str', 'list', 'dict', 'object'} else 'object'
-    module = getattr(data_type, '__module__', '')
-    name = getattr(data_type, '__name__', None)
-    if data_type in {int, float, bool, str, list, dict, object}:
-        return data_type.__name__
-    if module == 'builtins' and name in {'int', 'float', 'bool', 'str', 'list', 'dict', 'object'}:
-        return str(name)
-    if module in {'pandas.core.frame', 'pandas'} and name == 'DataFrame':
-        return 'pandas.DataFrame'
-    if module in {'pandas.core.series', 'pandas'} and name == 'Series':
-        return 'pandas.Series'
-    if module.startswith('networkx') and name in {'Graph', 'DiGraph'}:
-        return f'networkx.{name}'
-    return 'object'
+    return normalize_runtime_type(data_type)

@@ -199,9 +199,9 @@ def test_missing_notebook_template_does_not_block_project_startup_and_is_dismiss
             path='notebooks/book.py',
             template=TemplateRef(
                 kind='notebook',
-                provider='agoratlas',
+                provider='external',
                 name='giant_component',
-                ref='agoratlas/graph/utils/giant_component',
+                ref='external/graph/utils/giant_component',
             ),
         )
     )
@@ -212,12 +212,12 @@ def test_missing_notebook_template_does_not_block_project_startup_and_is_dismiss
     snapshot = service.open_project(root)
 
     notebook = next(node for node in snapshot['graph']['nodes'] if node['id'] == 'book')
-    assert notebook['template']['ref'] == 'agoratlas/graph/utils/giant_component'
+    assert notebook['template']['ref'] == 'external/graph/utils/giant_component'
     assert notebook['template_status'] is None
     notice = next(notice for notice in snapshot['notices'] if notice['code'] == 'missing_notebook_template')
     assert notice['node_id'] == 'book'
     assert notice['severity'] == 'warning'
-    assert notice['details'] == {'template_ref': 'agoratlas/graph/utils/giant_component'}
+    assert notice['details'] == {'template_ref': 'external/graph/utils/giant_component'}
 
     service.dismiss_notice(notice['issue_id'])
 

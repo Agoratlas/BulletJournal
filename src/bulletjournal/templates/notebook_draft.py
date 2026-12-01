@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import ast
 import keyword
 import re
 from typing import Any
 
 from bulletjournal.domain.artifact_names import is_valid_artifact_name
 from bulletjournal.domain.errors import GraphValidationError
-from bulletjournal.domain.type_system import CANONICAL_TYPES
+from bulletjournal.domain.type_system import CANONICAL_TYPES, normalize_type_expr
 
 INPUT_MARKER = '# Notebook inputs are inserted here.'
 
@@ -23,7 +24,8 @@ def render_notebook_inputs(source: str, inputs: list[dict[str, Any]]) -> str:
         data_type = str(port.get('data_type', ''))
         if not is_valid_artifact_name(name) or name in names:
             raise GraphValidationError(f'Invalid or duplicate notebook input ID `{name}`.')
-        if data_type not in CANONICAL_TYPES:
+        _, unknown_type = normalize_type_expr(ast.Constant(value=data_type))
+        if data_type not in CANONICAL_TYPES and unknown_type:
             raise GraphValidationError(f'Unsupported notebook input type `{data_type}`.')
         names.add(name)
         variable = re.sub(r'^_+', '', name) or 'input'
@@ -36,7 +38,12 @@ def render_notebook_inputs(source: str, inputs: list[dict[str, Any]]) -> str:
             suffix += 1
         variables.add(variable)
         lines = ['@app.cell', 'def _():']
-        type_expr = data_type.replace('pandas.', 'pd.').replace('networkx.', 'nx.')
+        type_expr = (
+            data_type.replace('pandas.', 'pd.').replace('networkx.', 'nx.')
+            if data_type in {'int', 'float', 'bool', 'str', 'list', 'dict', 'object', 'file'}
+            or data_type.startswith(('pandas.', 'networkx.'))
+            else repr(data_type)
+        )
         function = 'pull_file' if data_type == 'file' else 'pull'
         lines.extend([f'    {variable} = artifacts.{function}(', f'        name={name!r},'])
         if data_type != 'file':

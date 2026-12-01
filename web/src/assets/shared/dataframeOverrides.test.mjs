@@ -7,6 +7,7 @@ import { createServer } from 'vite'
 
 let DataFrameAssetPanel
 let ArtifactCard
+let PortLabel
 let layout
 let modifiers
 let transfer
@@ -16,6 +17,7 @@ before(async () => {
   try {
     ;({ DataFrameAssetPanel } = await server.ssrLoadModule('/src/assets/panels/DataFrameAssetPanel.tsx'))
     ;({ ArtifactCard } = await server.ssrLoadModule('/src/components/ArtifactCard.tsx'))
+    ;({ PortLabel } = await server.ssrLoadModule('/src/components/PortLabel.tsx'))
     layout = await server.ssrLoadModule('/src/assets/shared/layout.tsx')
     modifiers = await server.ssrLoadModule('/src/assets/shared/modifiers.ts')
     transfer = await server.ssrLoadModule('/src/assets/shared/overrideTransfer.ts')
@@ -100,6 +102,52 @@ test('DataFrame artifact previews expose the menu without a persistence callback
   const tree = capture(DataFrameAssetPanel, { ...preview.props, asset: { ...preview.props.asset, current_asset_version_id: null } })
   assert.ok(tree.props.settingsBody)
   assert.equal(tree.props.settingsActive, false)
+})
+
+test('typed dataset artifacts use the table viewer, concrete labels, description, and tabular downloads', (t) => {
+  const originalWindow = globalThis.window
+  globalThis.window = {}
+  t.after(() => {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  })
+  const description = { type: 'InstalledTable', primary_key: 'key', columns: { optional: { required: false } }, annotations: { arbitrary: ['provider data'] } }
+  const artifact = {
+    node_id: 'notebook', artifact_name: 'dataset', data_type: 'InstalledTable',
+    current_version_id: 1, state: 'ready', size_bytes: 12,
+    preview: { kind: 'dataframe', rows: 2, columns: 1, column_names: ['key'], sample: [] },
+    dataset_description: description,
+  }
+  for (const metadata of [{ tabular: true }, { capabilities: ['tabular'] }, {}, { dataset_description: undefined, preview: { ...artifact.preview, tabular: true, description } }]) {
+    const tree = ArtifactCard({ artifact: { ...artifact, ...metadata }, typeCatalog: [{ id: 'InstalledTable', ancestors: ['Dataset'], tabular: true, compatibility: {} }] })
+    const all = elements(tree)
+    const preview = all.find((element) => element.type === DataFrameAssetPanel)
+    assert.ok(preview)
+    assert.equal(preview.props.asset.definition.row_count, 2)
+    assert.deepEqual(preview.props.asset.definition.table_columns, ['key'])
+    assert.ok(all.some((element) => element.props.className === 'artifact-type' && element.props.children === 'InstalledTable'))
+    assert.equal(all.find((element) => element.props.className === 'artifact-type').props.style.color, '#4ade80')
+    assert.equal(all.find((element) => element.type === 'pre').props.children, JSON.stringify(description, null, 2))
+    const downloads = all.filter((element) => element.type === 'a')
+    assert.ok(downloads.some((element) => element.props.children === 'Download Parquet'))
+    assert.ok(downloads.some((element) => element.props.href.endsWith('?format=csv')))
+    assert.ok(downloads.some((element) => element.props.href.endsWith('?format=xlsx')))
+    assert.ok(all.some((element) => element.type === 'p' && element.props.children.includes('do not preserve the dataset type')))
+  }
+  const large = elements(ArtifactCard({ artifact: { ...artifact, tabular: true, size_bytes: 100_000_001 } }))
+  assert.equal(large.filter((element) => element.type === 'a').length, 1)
+})
+
+test('conditional candidates keep their normal port name, type label and tooltip', () => {
+  const props = { name: 'posts', dataType: 'InstalledTable', className: 'rf-port-copy', showTypeDot: true }
+  const notice = 'You are connecting a generic `Dataset` artifact to an input that expects its subclass `InstalledTable`.'
+  const conditional = renderToStaticMarkup(React.createElement(PortLabel, { ...props, compatibilityNotice: notice }))
+  const resting = renderToStaticMarkup(React.createElement(PortLabel, props))
+  assert.equal(conditional, resting)
+  assert.ok(conditional.includes('port-type-text'))
+  assert.ok(conditional.includes('InstalledTable'))
+  assert.equal(resting.includes('port-compatibility-notice'), false)
+  assert.equal(resting.includes('Requires a runtime'), false)
 })
 
 test('shared chart override UI exposes angle and font size on both axes', () => {

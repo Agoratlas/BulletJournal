@@ -1,5 +1,5 @@
 import { appUrl } from './api'
-import { GRID_SIZE, artifactsForRenamedNodes, dependencyNodeIds, inputBindingSource, pipelineTemplateNodeTitle } from './helpers'
+import { GRID_SIZE, artifactsForRenamedNodes, dependencyNodeIds, inputBindingSource, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers'
 import type { ArtifactRecord, DashboardRecord, GraphPatchOperation, GraphPatchResponse, LayoutRecord, NodeRecord, ProjectSnapshot, TemplateRecord } from './types'
 import type { AppNotice, ConstantValueType, GraphMutationPlan, OptimisticGraphState, PaletteEntry, PortActionMenuState, SnapshotLike } from '../appTypes'
 
@@ -816,13 +816,7 @@ export function applyOptimisticGraphOperations(snapshot: ProjectSnapshot, operat
             data_type: String((port as { data_type?: unknown }).data_type ?? ''),
           }))
           : []
-        const nextPortByKey = new Map(nextPorts.map((port) => [port.key, port]))
-        const removedKeys = previousPorts
-          .filter((port) => {
-            const nextPort = nextPortByKey.get(port.key)
-            return !nextPort || nextPort.data_type !== port.data_type
-          })
-          .map((port) => port.key)
+        const removedKeys = removedOrganizerPortKeys(previousPorts, nextPorts)
         node.ui = {
           ...(node.ui ?? {}),
           organizer_ports: nextPorts,

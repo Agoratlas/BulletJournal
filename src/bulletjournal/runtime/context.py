@@ -136,18 +136,18 @@ class RuntimeContext:
         head = self.db.get_artifact_head(binding.source_node, binding.source_artifact)
         if head is None or head['current_version_id'] is None:
             raise FileNotFoundError(f'Artifact `{binding.source_node}/{binding.source_artifact}` is pending.')
-        if head['data_type'] != binding.data_type:
-            raise TypeError(
-                f'Artifact type mismatch for `{binding.source_node}/{binding.source_artifact}`: '
-                f'expected {binding.data_type}, got {head["data_type"]}.'
-            )
         self.db.touch_artifact_object(head['artifact_hash'])
         self._lease_for_run(str(head['artifact_hash']))
         warnings: list[dict[str, Any]] = []
         if head['state'] == ArtifactState.STALE.value:
             warnings.append(stale_input_warning(f'{binding.source_node}/{binding.source_artifact}'))
+        from bulletjournal.runtime.serializers import validate_runtime_value_type
+
+        value = self.object_store.load_value(head['artifact_hash'], head['data_type'])
+        if value is not None:
+            validate_runtime_value_type(value, binding.data_type, operation=f'import input `{name}`')
         return {
-            'value': self.object_store.load_value(head['artifact_hash'], binding.data_type),
+            'value': value,
             'artifact_hash': head['artifact_hash'],
             'upstream_code_hash': head['upstream_code_hash'],
             'state': head['state'],

@@ -1,6 +1,7 @@
 import type { Connection } from 'reactflow'
 import { outputsForNode, PORT_ROW_HEIGHT } from './helpers.ts'
 import type { GraphPatchOperation, NodeRecord, Port, ProjectSnapshot } from './types'
+import { typesCompatible } from './typeCompatibility.ts'
 
 export const NOTEBOOK_DRAFT_WIDTH = 360
 export const NOTEBOOK_DRAFT_HEADER_HEIGHT = 60
@@ -56,7 +57,7 @@ export function snapshotWithNotebookDrafts(snapshot: ProjectSnapshot, drafts: No
   if (!drafts.length) return snapshot
   const edges = drafts.flatMap((draft) => draft.inputs.flatMap((input) => {
     const source = snapshot.graph.nodes.find((node) => node.id === input.sourceNode)
-    if (!source || !outputsForNode(source).some((port) => port.name === input.sourcePort && port.data_type === input.dataType)) return []
+    if (!source || !outputsForNode(source).some((port) => port.name === input.sourcePort)) return []
     return [{ id: draftEdgeId(draft.id, input.key), source_node: source.id, source_port: input.sourcePort!, target_node: draft.id, target_port: input.key }]
   }))
   return {
@@ -99,8 +100,9 @@ export function notebookDraftOperations(draft: NotebookDraft, snapshot: ProjectS
   const edges: GraphPatchOperation[] = draft.inputs.flatMap((input) => {
     if (!input.sourceNode || !input.sourcePort) return []
     const source = snapshot.graph.nodes.find((node) => node.id === input.sourceNode)
-    const port = source && outputsForNode(source).find((port) => port.name === input.sourcePort && port.data_type === input.dataType)
+    const port = source && outputsForNode(source).find((port) => port.name === input.sourcePort)
     if (!port) throw new Error(`The source for “${input.name}” is no longer available. Reconnect or remove this input.`)
+    if (!typesCompatible(port.data_type, input.dataType, snapshot.type_catalog)) throw new Error(`The source for “${input.name}” has incompatible type ${port.data_type}. Reconnect or change this input's type.`)
     return [{ type: 'add_edge', source_node: input.sourceNode, source_port: input.sourcePort, target_node: draft.nodeId, target_port: input.name }]
   })
   return [{

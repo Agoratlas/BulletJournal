@@ -634,12 +634,12 @@ def test_template_service_supports_provider_loaders_without_files(monkeypatch) -
     notebook_documentation = 'Helper notebook docs.'
 
     provider = SimpleNamespace(
-        provider_name='agoratlas',
+        provider_name='external',
         provider_revision='0.1.0+abc123',
         list_notebook_templates=lambda: [
             {
                 'name': 'private/helper',
-                'ref': 'agoratlas/private/helper',
+                'ref': 'external/private/helper',
                 'title': 'Helper',
                 'documentation': notebook_documentation,
                 'path': 'notebooks/private/_helper.py',
@@ -649,7 +649,7 @@ def test_template_service_supports_provider_loaders_without_files(monkeypatch) -
         list_pipeline_templates=lambda: [
             {
                 'name': 'iris_pipeline',
-                'ref': 'agoratlas/iris_pipeline',
+                'ref': 'external/iris_pipeline',
                 'title': 'Iris Pipeline',
                 'documentation': 'Pipeline docs.',
                 'path': 'pipelines/iris_pipeline.json',
@@ -664,8 +664,8 @@ def test_template_service_supports_provider_loaders_without_files(monkeypatch) -
 
     service = TemplateService()
 
-    notebook = service.resolve_template_source('agoratlas/private/helper')
-    pipeline = service.resolve_pipeline_template('agoratlas/iris_pipeline')
+    notebook = service.resolve_template_source('external/private/helper')
+    pipeline = service.resolve_pipeline_template('external/iris_pipeline')
     listed = {template['ref']: template for template in service.list_templates()}
 
     assert notebook.source_text == notebook_source
@@ -673,10 +673,10 @@ def test_template_service_supports_provider_loaders_without_files(monkeypatch) -
     assert notebook.origin_revision == '0.1.0+abc123'
     assert pipeline.source_text == pipeline_source
     assert pipeline.documentation == 'Pipeline docs.'
-    assert listed['agoratlas/private/helper']['hidden'] is True
-    assert listed['agoratlas/private/helper']['documentation'] == notebook_documentation
-    assert listed['agoratlas/iris_pipeline']['title'] == 'Iris Pipeline'
-    assert listed['agoratlas/iris_pipeline']['documentation'] == 'Pipeline docs.'
+    assert listed['external/private/helper']['hidden'] is True
+    assert listed['external/private/helper']['documentation'] == notebook_documentation
+    assert listed['external/iris_pipeline']['title'] == 'Iris Pipeline'
+    assert listed['external/iris_pipeline']['documentation'] == 'Pipeline docs.'
 
 
 def test_template_service_caches_notebook_metadata_and_template_list(monkeypatch: pytest.MonkeyPatch) -> None:

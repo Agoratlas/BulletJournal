@@ -29,10 +29,12 @@ import ReactFlow, {
 import { areaSettings } from '../lib/area'
 import { CONSTANT_NODE_PORT_CENTER_OFFSET, CONSTANT_NODE_WIDTH, ORGANIZER_NODE_PORT_CENTER_OFFSET, PORT_ROW_HEIGHT, STANDARD_NODE_PORT_CENTER_OFFSET, artifactCounts, artifactFor, artifactIsEmpty, badgeForNode, formatDurationSeconds, inputBindingSource, inputState, inputsForNode, outputsForNode } from '../lib/helpers'
 import type { ArtifactState, NodeRecord, Port, ProjectSnapshot } from '../lib/types'
+import { typesCompatible } from '../lib/typeCompatibility'
 import { NOTEBOOK_DRAFT_HEADER_HEIGHT, type NotebookDraft } from '../lib/notebookDrafts'
 import { ArtifactCounts } from './ArtifactCounts'
 import { Check, Eye, Pencil, Play, X } from './Icons'
-import { PortLabel, TYPE_COLORS, displayPortName } from './PortLabel'
+import { PortLabel, displayPortName } from './PortLabel'
+import { typeColor as resolveTypeColor } from '../lib/typeColors'
 
 type GraphCanvasProps = {
   snapshot: ProjectSnapshot
@@ -291,7 +293,7 @@ function PortRow({
     side === 'input'
       ? inputState(snapshot, node.id, port)
       : artifactFor(snapshot, node.id, port.name)?.state ?? 'pending'
-  const typeColor = TYPE_COLORS[port.data_type] ?? TYPE_COLORS.object
+  const typeColor = resolveTypeColor(port.data_type, snapshot.type_catalog)
   const stateColor = isMissingRequiredInput
     ? MISSING_REQUIRED_INPUT_COLOR
     : isEmptyOrDefault
@@ -326,7 +328,7 @@ function PortRow({
           onContextMenu={handlePortCircleContextMenu}
         />
       ) : null}
-      <PortLabel name={port.name} label={port.label} dataType={port.data_type} className="rf-port-copy" showTypeDot typeDotPosition={side === 'input' ? 'before' : 'after'} />
+      <PortLabel name={port.name} label={port.label} dataType={port.data_type} typeCatalog={snapshot.type_catalog} className="rf-port-copy" showTypeDot typeDotPosition={side === 'input' ? 'before' : 'after'} />
       {side === 'output' ? (
         <Handle
           type="source"
@@ -374,7 +376,7 @@ function OrganizerLaneRow({
   const outputIsEmpty = artifactIsEmpty(ownArtifact)
   const inputIsEmptyOrDefault = Boolean(port.has_default && (inputIsDisconnected || inputIsExplicitlyEmpty))
   const inputIsMissingRequired = !port.has_default && (inputIsDisconnected || inputIsExplicitlyEmpty)
-  const typeColor = TYPE_COLORS[port.data_type] ?? TYPE_COLORS.object
+  const typeColor = resolveTypeColor(port.data_type, snapshot.type_catalog)
   const sourceHandleId = `out:${port.name}`
   const targetHandleId = `in:${port.name}`
   const sourceStart = connectionIntent?.nodeId === node.id && connectionIntent.handleId === sourceHandleId && connectionIntent.handleType === 'source'
@@ -413,7 +415,7 @@ function OrganizerLaneRow({
         }}
         onContextMenu={handleInputContextMenu}
       />
-      <PortLabel name={port.name} label={port.label} dataType={port.data_type} className="rf-organizer-copy" showTypeDot />
+      <PortLabel name={port.name} label={port.label} dataType={port.data_type} typeCatalog={snapshot.type_catalog} className="rf-organizer-copy" showTypeDot />
       <Handle
         type="source"
         id={sourceHandleId}
@@ -860,7 +862,7 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
     const ownArtifact = outputPort ? artifactFor(snapshot, node.id, outputPort.name) : null
     const outputIsExplicitlyEmpty = artifactIsEmpty(ownArtifact)
     const outputArtifactState = ownArtifact?.state ?? 'pending'
-    const typeColor = TYPE_COLORS[outputPort?.data_type ?? node.ui?.data_type ?? 'object'] ?? TYPE_COLORS.object
+    const typeColor = resolveTypeColor(outputPort?.data_type ?? node.ui?.data_type ?? 'object', snapshot.type_catalog)
     const handleColor = outputIsExplicitlyEmpty ? EMPTY_OR_DEFAULT_COLOR : STATE_COLORS[outputArtifactState]
     const isConnectionStart = connectionIntent?.nodeId === node.id
       && connectionIntent?.handleId === `out:${outputPort?.name ?? 'value'}`
@@ -1115,7 +1117,7 @@ function isCompatibleWithIntent(snapshot: ProjectSnapshot, node: NodeRecord, por
     const sourcePortName = intent.handleId.replace('out:', '')
     const sourceNode = snapshot.graph.nodes.find((item) => item.id === intent.nodeId)
     const sourcePort = outputsForNode(sourceNode ?? node).find((item) => item.name === sourcePortName)
-    return sourcePort?.data_type === port.data_type
+    return Boolean(sourcePort && typesCompatible(sourcePort.data_type, port.data_type, snapshot.type_catalog))
   }
   if (side !== 'output' || intent.nodeId === node.id) {
     return false
@@ -1123,7 +1125,7 @@ function isCompatibleWithIntent(snapshot: ProjectSnapshot, node: NodeRecord, por
   const targetPortName = intent.handleId.replace('in:', '')
   const targetNode = snapshot.graph.nodes.find((item) => item.id === intent.nodeId)
   const targetPort = inputsForNode(targetNode ?? node).find((item) => item.name === targetPortName)
-  return targetPort?.data_type === port.data_type
+  return Boolean(targetPort && typesCompatible(port.data_type, targetPort.data_type, snapshot.type_catalog))
 }
 
 function isGhostHandle(handleId: string | null | undefined): boolean {
@@ -1791,7 +1793,7 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
             const sourcePort = outputsForNode(sourceNode).find((port) => port.name === connection.sourceHandle!.slice(4))
             if (!sourcePort) return false
             if (connection.targetHandle.startsWith('ghost-in:')) return true
-            return draft.inputs.some((input) => `in:${input.key}` === connection.targetHandle && input.dataType === sourcePort.data_type)
+            return draft.inputs.some((input) => `in:${input.key}` === connection.targetHandle && typesCompatible(sourcePort.data_type, input.dataType, snapshot.type_catalog))
           }
           const dashboardLinkConnection = sourceNode.kind !== targetNode.kind
             && ((sourceNode.kind === 'dashboard' && targetNode.kind === 'notebook') || (sourceNode.kind === 'notebook' && targetNode.kind === 'dashboard'))
@@ -1816,7 +1818,7 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
           const targetPort = targetGhost
             ? outputsForNode(sourceNode).find((item) => item.name === sourcePortName)
             : inputsForNode(targetNode).find((item) => item.name === targetPortName)
-          return Boolean(sourcePort && targetPort && sourcePort.data_type === targetPort.data_type)
+          return Boolean(sourcePort && targetPort && typesCompatible(sourcePort.data_type, targetPort.data_type, snapshot.type_catalog))
         }}
         onNodeDragStop={handleNodeDragStop}
         onPaneClick={(event) => {

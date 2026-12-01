@@ -962,27 +962,15 @@ class GraphService:
             **node.ui,
             'data_type': next_data_type,
         }
-        removed_targets: set[str] = set()
-        kept_edges: list[Edge] = []
-        for edge in graph.edges:
-            if edge.source_node != node_id or edge.source_port != artifact_name:
-                kept_edges.append(edge)
-                continue
-            target_interface = self._interface_for_graph_node(graph, edge.target_node)
-            target_type = (
-                None
-                if target_interface is None
-                else _port_data_type(target_interface.get('inputs', []), edge.target_port)
-            )
-            if target_type == next_data_type:
-                kept_edges.append(edge)
-                continue
-            removed_targets.add(edge.target_node)
-        graph.edges = kept_edges
+        stale_targets = {
+            edge.target_node
+            for edge in graph.edges
+            if edge.source_node == node_id and edge.source_port == artifact_name
+        }
         return {
             'node_id': node_id,
             'artifact_name': artifact_name,
-            'stale_roots': sorted(removed_targets),
+            'stale_roots': sorted(stale_targets),
             'changed': True,
         }
 
@@ -1159,16 +1147,17 @@ class GraphService:
             raise GraphValidationError(f'Unknown organizer node `{node_id}`.')
         previous_ports = organizer_ports_from_ui(node.ui)
         next_by_key = {port['key']: port for port in ports}
-        removed_keys = [
+        removed_keys = [previous['key'] for previous in previous_ports if previous['key'] not in next_by_key]
+        changed_keys = {
             previous['key']
             for previous in previous_ports
-            if previous['key'] not in next_by_key or next_by_key[previous['key']]['data_type'] != previous['data_type']
-        ]
+            if previous['key'] in next_by_key and next_by_key[previous['key']]['data_type'] != previous['data_type']
+        }
         stale_roots = sorted(
             {
                 edge.target_node
                 for edge in graph.edges
-                if edge.source_node == node_id and edge.source_port in removed_keys
+                if edge.source_node == node_id and edge.source_port in set(removed_keys) | changed_keys
             }
         )
         if removed_keys:

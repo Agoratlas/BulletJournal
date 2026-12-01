@@ -2,6 +2,14 @@ export type ArtifactState = 'ready' | 'stale' | 'pending'
 export type NodeState = 'ready' | 'stale' | 'pending' | 'idle' | 'error' | 'running' | 'queued' | 'mixed'
 export type NoticeSeverity = 'error' | 'warning'
 
+export type TypeCompatibility = 'guaranteed' | 'conditional' | 'incompatible'
+export type TypeCatalog = Array<{
+  id: string
+  ancestors: string[]
+  tabular: boolean
+  compatibility: Record<string, TypeCompatibility>
+}>
+
 export type Port = {
   name: string
   label?: string | null
@@ -129,7 +137,7 @@ export type LayoutRecord = {
 export type ArtifactPreview =
   | { kind: 'empty' }
   | { kind: 'simple'; repr: string; truncated?: boolean; compact_repr?: string }
-  | { kind: 'dataframe'; rows: number; columns: number; column_names: string[]; sample: Array<Record<string, unknown>> }
+  | { kind: 'dataframe'; rows: number; columns: number; column_names: string[]; sample: Array<Record<string, unknown>>; tabular?: boolean; data_type?: string; description?: Record<string, unknown> }
   | { kind: 'series'; rows: number; sample: unknown[] }
   | { kind: 'graph'; directed: boolean; node_count: number; edge_count: number }
   | { kind: 'file'; filename?: string; size_bytes?: number; extension?: string | null; mime_type?: string | null; image_inline?: boolean; original_filename?: string }
@@ -163,6 +171,9 @@ export type ArtifactRecord = {
   extension: string | null
   mime_type: string | null
   preview: ArtifactPreview | null
+  capabilities?: string[]
+  tabular?: boolean
+  dataset_description?: Record<string, unknown> | null
 }
 
 export type AssetObjectRecord = {
@@ -504,6 +515,7 @@ export type TemplateRecord = {
 }
 
 export type ProjectSnapshot = {
+  type_catalog?: TypeCatalog
   server_time: string
   project: {
     project_id: string

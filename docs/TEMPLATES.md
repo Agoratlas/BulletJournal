@@ -73,9 +73,8 @@ Template providers can set `hidden=True` on notebook assets returned from
 When `hidden` is `True`, the notebook template is omitted from the Blocks panel
 but still remains available for pipeline templates that reference it.
 
-Providers may load content from package data rather than repository-relative
-files. This matches the external `BulletJournal-Templates` provider pattern,
-where templates are discovered from package data and loaded through
+Providers may discover and load templates from installed package data rather than
+repository-relative files, using
 `load_notebook_template()` / `load_pipeline_template()`.
 
 ## Pipeline template format

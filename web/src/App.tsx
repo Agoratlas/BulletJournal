@@ -19,6 +19,7 @@ import { ConfirmDialog, CreateNotebookDialog, CreateOrganizerPortDialog, CreateP
 import { GraphCanvas } from './components/GraphCanvas'
 import { NotebookInputDialog } from './components/NotebookInputDialog'
 import { draftEdgeId, draftInputFromConnection, notebookDraftOperations, snapshotWithNotebookDrafts, type NotebookDraft, type NotebookDraftInput, type NotebookDraftInputEdit } from './lib/notebookDrafts'
+import { approveConnections, connectionTypesForOperations } from './lib/connectionConfirmation'
 import { Info, Play, Plus, Redo, Stop, Undo, X } from './components/Icons'
 import { NodeInspector } from './components/NodeInspector'
 import { NoticeOverlay } from './components/NoticeOverlay'
@@ -26,7 +27,7 @@ import { SessionLoadingScreen } from './components/SessionLoadingScreen'
 import { SimpleMarkdown } from './components/SimpleMarkdown'
 import { NotebookAssetPanels } from './assets/NotebookAssetPanels'
 import { copyText } from './assets/shared/exports'
-import { inputSourcePath } from './lib/helpers'
+import { inputSourcePath, removedOrganizerPortKeys } from './lib/helpers'
 
 const NotebookAssetsPage = lazy(async () => {
   const module = await import('./assets/NotebookAssetsPage')
@@ -201,6 +202,11 @@ type OptimisticDashboardEntry = {
 }
 
 type ConfirmationState =
+  | {
+      kind: 'conditional-connection'
+      message: string
+      resolve: (confirmed: boolean) => void
+    }
   | {
       kind: 'run-upstream'
       nodeId: string | null
@@ -2349,13 +2355,7 @@ function App() {
           }
           const previousPorts = node.ui?.organizer_ports ?? []
           const nextPorts = operation.ports
-          const nextPortByKey = new Map(nextPorts.map((port) => [port.key, port]))
-          const removedKeys = previousPorts
-            .filter((port) => {
-              const nextPort = nextPortByKey.get(port.key)
-              return !nextPort || nextPort.data_type !== port.data_type
-            })
-            .map((port) => port.key)
+          const removedKeys = removedOrganizerPortKeys(previousPorts, nextPorts)
           undoOperations.push({
             type: 'update_organizer_ports',
             node_id: operation.node_id,
@@ -2746,10 +2746,13 @@ function App() {
 
   async function mutateGraph(
     operations: GraphPatchOperation[],
-    options: { history?: GraphHistoryEntry | null; onSuccess?: () => void } = {},
+    options: { history?: GraphHistoryEntry | null; onSuccess?: () => void; connectionsConfirmed?: boolean } = {},
   ): Promise<boolean> {
     const currentSnapshot = currentCommittedSnapshot()
     if (!currentSnapshot || !projectId) {
+      return false
+    }
+    if (!await approveConnections(connectionTypesForOperations(currentSnapshot, operations), currentSnapshot.type_catalog, confirmConditionalConnection, options.connectionsConfirmed)) {
       return false
     }
     await Promise.all([
@@ -2766,6 +2769,10 @@ function App() {
       syncGraphMutationOptimisticState(currentSnapshot)
       scheduleGraphMutationFlush()
     })
+  }
+
+  function confirmConditionalConnection(message: string): Promise<boolean> {
+    return new Promise((resolve) => setConfirmationState({ kind: 'conditional-connection', message, resolve }))
   }
 
   async function stopEditorsForNodes(nodeIds: string[]) {
@@ -3918,7 +3925,10 @@ function App() {
         const inputKey = connection.targetHandle.slice(3)
         const sourceNode = liveSnapshot?.graph.nodes.find((node) => node.id === connection.source)
         const sourcePort = sourceNode && outputsForNode(sourceNode).find((port) => port.name === connection.sourceHandle!.slice(4))
-        if (sourcePort) updateNotebookDraft(draft.id, { inputs: draft.inputs.map((input) => input.key === inputKey && input.dataType === sourcePort.data_type ? { ...input, sourceNode: connection.source, sourcePort: sourcePort.name } : input) })
+        const input = draft.inputs.find((input) => input.key === inputKey)
+        if (sourcePort && input && (input.sourceNode !== connection.source || input.sourcePort !== sourcePort.name) && await approveConnections([{ source: sourcePort.data_type, target: input.dataType }], liveSnapshot?.type_catalog, confirmConditionalConnection)) {
+          updateNotebookDraft(draft.id, { inputs: draft.inputs.map((item) => item.key === inputKey ? { ...item, sourceNode: connection.source, sourcePort: sourcePort.name } : item) })
+        }
       }
       return
     }
@@ -4010,9 +4020,15 @@ function App() {
     }))
   }
 
-  function saveNotebookDraftInput(input: NotebookDraftInput) {
+  async function saveNotebookDraftInput(input: NotebookDraftInput) {
     if (!notebookDraftInputEdit) return
     const { draftId, insertIndex } = notebookDraftInputEdit
+    const previous = notebookDrafts.find((draft) => draft.id === draftId)?.inputs.find((item) => item.key === input.key)
+    if (input.sourceNode && input.sourcePort && (previous?.sourceNode !== input.sourceNode || previous?.sourcePort !== input.sourcePort || previous?.dataType !== input.dataType)) {
+      const source = liveSnapshot?.graph.nodes.find((node) => node.id === input.sourceNode)
+      const port = source && outputsForNode(source).find((port) => port.name === input.sourcePort)
+      if (!port || !await approveConnections([{ source: port.data_type, target: input.dataType }], liveSnapshot?.type_catalog, confirmConditionalConnection)) return
+    }
     setNotebookDrafts((current) => current.map((draft) => {
       if (draft.id !== draftId || draft.busy) return draft
       if (draft.inputs.some((item) => item.key !== input.key && item.name === input.name)) return draft
@@ -4032,6 +4048,7 @@ function App() {
     try {
       const operations = notebookDraftOperations(draft, liveSnapshot)
       const success = await mutateGraph(operations, {
+        connectionsConfirmed: true,
         history: simpleHistoryEntryForPlan(liveSnapshot, { operations }),
         onSuccess: () => {
           setNotebookDrafts((current) => current.filter((draft) => draft.id !== draftId))
@@ -4499,7 +4516,7 @@ function App() {
         await refreshSnapshot()
       }
     } else {
-      success = await mutateGraph(expandMutationPlan(entry.undo))
+      success = await mutateGraph(expandMutationPlan(entry.undo), { connectionsConfirmed: true })
     }
     if (!success) {
       return
@@ -4537,7 +4554,7 @@ function App() {
         await refreshSnapshot()
       }
     } else {
-      success = await mutateGraph(expandMutationPlan(entry.redo))
+      success = await mutateGraph(expandMutationPlan(entry.redo), { connectionsConfirmed: true })
     }
     if (!success) {
       return
@@ -5061,7 +5078,7 @@ function App() {
                   {Array.from({ length: artifactExplorerColumns }, (_, columnIndex) => (
                     <div key={columnIndex} className="artifact-explorer-column">
                       {artifactList.filter((_, artifactIndex) => artifactIndex % artifactExplorerColumns === columnIndex).map((artifact) => (
-                        <ArtifactCard key={`${artifact.node_id}/${artifact.artifact_name}`} artifact={artifact} />
+                        <ArtifactCard key={`${artifact.node_id}/${artifact.artifact_name}`} artifact={artifact} typeCatalog={liveSnapshot?.type_catalog} />
                       ))}
                     </div>
                   ))}
@@ -5139,6 +5156,7 @@ function App() {
         <NotebookInputDialog
           key={notebookDraftInputEdit.input.key}
           input={notebookDraftInputEdit.input}
+          typeCatalog={liveSnapshot?.type_catalog}
           existingIds={notebookDrafts.find((draft) => draft.id === notebookDraftInputEdit.draftId)!.inputs.filter((input) => input.key !== notebookDraftInputEdit.input.key).map((input) => input.name)}
           onClose={() => setNotebookDraftInputEdit(null)}
           onSave={saveNotebookDraftInput}
@@ -5269,6 +5287,22 @@ function App() {
             </div>
           </div>
         </Modal>
+      ) : null}
+
+      {confirmationState?.kind === 'conditional-connection' ? (
+        <ConfirmDialog
+          title="Confirm conditional connection"
+          message={confirmationState.message}
+          confirmLabel="Create connection"
+          onClose={() => {
+            confirmationState.resolve(false)
+            setConfirmationState(null)
+          }}
+          onConfirm={() => {
+            confirmationState.resolve(true)
+            setConfirmationState(null)
+          }}
+        />
       ) : null}
 
       {confirmationState?.kind === 'run-all' ? (

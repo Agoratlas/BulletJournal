@@ -2592,6 +2592,31 @@ label span,
   gap: 6px;
 }
 
+.port-compatibility-notice {
+  white-space: normal;
+  font-size: 10px;
+  line-height: 1.1;
+}
+
+.artifact-description {
+  margin: 12px 0;
+}
+
+.artifact-description summary {
+  cursor: pointer;
+}
+
+.artifact-description p {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.artifact-description pre {
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12px;
+}
+
 .port-type-dot {
   width: 8px;
   height: 8px;

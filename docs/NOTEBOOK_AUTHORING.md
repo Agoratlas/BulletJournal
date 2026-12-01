@@ -23,6 +23,63 @@ with artifacts.push_file(name='plot', extension='.png') as path:
     plt.savefig(path)
 ```
 
+## Typed datasets
+
+Use `bulletjournal.datasets.Dataset` for a described table, or an installed
+provider class when the notebook needs its guarantees. Dataset ports accept
+registered classes, import aliases, qualified names, or canonical literal names.
+
+```python
+with app.setup:
+    from bulletjournal.runtime import artifacts
+    from bulletjournal.datasets import Dataset
+
+readings = artifacts.pull(name='readings', data_type=Dataset)
+frame = readings.df.copy()
+filtered = frame.loc[frame['value'].notna()]
+artifacts.push(readings.with_df(filtered), name='readings', data_type=Dataset)
+```
+
+Column annotations can describe units, identifier domains, or other application
+metadata. For example, create a Dataset from an existing frame:
+
+```python
+from bulletjournal.datasets import Column, Dataset
+
+readings = Dataset(
+    frame,
+    primary_key='reading_id',
+    columns={
+        'reading_id': Column(str, required=True, nullable=False,
+                             annotations={'domain': 'example:reading'}),
+        'value': Column(float, annotations={'unit': 'degrees Celsius'}),
+    },
+)
+```
+
+Provider classes define their own column guarantees and validation rules and are
+discovered through `bulletjournal.datasets` entry points.
+
+The wrapper preserves its concrete subtype, primary key, column descriptions and
+annotations. Copy a shared frame before editing it. `with_df` describes inferred
+scalar additions; ambiguous object and nested columns need explicit `Column`
+specifications. Construction checks descriptions and bindings; publishing and
+loading fully validate current row values through the Parquet codec.
+
+An ancestor output connected to a narrower dataset input is conditional: the
+actual wrapper must satisfy that input at runtime. Matching column names alone
+does not change a dataset's concrete type. Manually creating such a connection
+requires a one-time confirmation before saving; cancelling creates no edge.
+Pipeline template connections are trusted and conditional edges do not generate
+validation warnings. Incompatible connections remain blocked.
+DataFrame uploads remain ordinary
+tables; use an explicit conversion notebook to create a typed dataset.
+
+`write_dataset` and `read_dataset` preserve the description in Parquet metadata.
+Original Parquet downloads retain it; CSV and pandas-only exports may not.
+Nonempty datasets need at least one physical column for Parquet publication;
+zero-column nonempty frames are rejected rather than silently losing their rows.
+
 ## Capturing files
 
 Use `files.capture(...)` to preserve a file before its temporary directory closes,
@@ -71,7 +128,8 @@ BulletJournal runtime context.
 - no aliasing, wrappers, loops, or conditionals around artifact declarations
 - names and descriptions must be literals
 - unsupported type expressions normalize to `object` with a warning
-- runtime pushes must match the parsed contract exactly; undeclared outputs or type mismatches fail the run
+- runtime declarations must match the parsed contract exactly; dataset values may
+  be instances of the declared class or its subclasses
 
 ## Rejected examples
 
@@ -104,6 +162,8 @@ Interactive `Edit & Run` artifacts are marked with heuristic lineage.
 - if an upstream artifact is stale and the run proceeds with `use_stale`, the downstream outputs are persisted as `stale`
 - if a notebook source changes, its existing outputs are marked stale
 - if port changes remove graph edges, a durable warning is stored in backend validation issues
+- changing only a port's type retains its edges and updates compatibility
+  diagnostics; removing or renaming the port removes its attached edges
 
 ## Standalone execution
 

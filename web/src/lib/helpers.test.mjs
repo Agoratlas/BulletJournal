@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { artifactFor, artifactsForRenamedNodes, dependencyNodeIds, inputSourcePath, inputsForNode, outputsForNode, pipelineTemplateNodeTitle } from './helpers.ts'
+import { artifactFor, artifactsForRenamedNodes, dependencyNodeIds, inputSourcePath, inputsForNode, outputsForNode, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers.ts'
+
+test('organizer type and display-name changes retain lane identity; removed keys do not', () => {
+  const previous = [{ key: 'kept', name: 'Before', data_type: 'int' }, { key: 'gone', name: 'Removed', data_type: 'str' }]
+  const next = [{ key: 'kept', name: 'After', data_type: 'object' }, { key: 'new', name: 'Added', data_type: 'str' }]
+  assert.deepEqual(removedOrganizerPortKeys(previous, next), ['gone'])
+})
 
 test('pipeline notebook labels use exact catalog titles, including hidden templates', () => {
   const snapshot = { templates: [
-    { ref: 'agoratlas/llm_summary', kind: 'notebook', title: 'LLM summary', hidden: true },
-    { ref: 'agoratlas/tiktok_comments', kind: 'notebook', title: '[TikTok] Comments' },
+    { ref: 'external/llm_summary', kind: 'notebook', title: 'LLM summary', hidden: true },
+    { ref: 'external/tiktok_comments', kind: 'notebook', title: '[TikTok] Comments' },
   ] }
-  assert.equal(pipelineTemplateNodeTitle(snapshot, { id: 'different_id', kind: 'notebook', template_ref: 'agoratlas/llm_summary' }), 'LLM summary')
-  assert.equal(pipelineTemplateNodeTitle(snapshot, { id: 'comments', kind: 'notebook', template_ref: 'agoratlas/tiktok_comments' }), '[TikTok] Comments')
+  assert.equal(pipelineTemplateNodeTitle(snapshot, { id: 'different_id', kind: 'notebook', template_ref: 'external/llm_summary' }), 'LLM summary')
+  assert.equal(pipelineTemplateNodeTitle(snapshot, { id: 'comments', kind: 'notebook', template_ref: 'external/tiktok_comments' }), '[TikTok] Comments')
   assert.equal(pipelineTemplateNodeTitle(snapshot, { id: 'source', kind: 'constant', title: 'Input data' }), 'Input data')
   assert.equal(pipelineTemplateNodeTitle(snapshot, { id: 'missing', kind: 'notebook', template_ref: 'unknown' }), 'missing')
 })

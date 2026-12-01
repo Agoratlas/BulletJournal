@@ -43,7 +43,7 @@ def create_app(*, project_path: Path | None = None, server_config: ServerConfig 
             app.state.container.run_service.stop()
             app.state.container.project_service.stop()
 
-    app = FastAPI(title='BulletJournal', version='2.2.6', lifespan=lifespan)
+    app = FastAPI(title='BulletJournal', version='3.0.0', lifespan=lifespan)
     app.state.container = ServiceContainer()
     app.state.container.run_service.server_config = resolved_server_config
     app.state.server_config = resolved_server_config

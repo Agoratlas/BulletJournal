@@ -58,3 +58,21 @@ test('empty and disconnected inputs can be created, and duplicate IDs are reject
   assert.throws(() => notebookDraftOperations({ ...emptyDraft, inputs: [input, input] }, snapshot), /unique artifact ID/)
   assert.throws(() => notebookDraftOperations({ ...emptyDraft, nodeId: 'source' }, snapshot), /unused node ID/)
 })
+
+test('source type changes retain local wiring but incompatible new creation is rejected', () => {
+  const input = draftInputFromConnection(snapshot, [emptyDraft], connection).input
+  const draft = { ...emptyDraft, inputs: [input] }
+  const changed = { ...snapshot, graph: { ...snapshot.graph, nodes: [{ ...snapshot.graph.nodes[0], interface: { outputs: [{ ...port, data_type: 'str' }] } }] } }
+  assert.equal(snapshotWithNotebookDrafts(changed, [draft]).graph.edges.length, 1)
+  assert.throws(() => notebookDraftOperations(draft, changed), /incompatible type str/)
+})
+
+test('draft creation accepts backend-catalog conditional and guaranteed connections', () => {
+  const input = draftInputFromConnection(snapshot, [emptyDraft], connection).input
+  const typed = { ...snapshot, type_catalog: [{ id: 'int', ancestors: [], tabular: false, compatibility: { Specific: 'conditional', General: 'guaranteed' } }] }
+  for (const dataType of ['Specific', 'General']) {
+    const draft = { ...emptyDraft, inputs: [{ ...input, dataType }] }
+    assert.equal(snapshotWithNotebookDrafts(typed, [draft]).graph.edges.length, 1)
+    assert.equal(notebookDraftOperations(draft, typed).length, 2)
+  }
+})

@@ -194,18 +194,12 @@ class NotebookService:
         project = self.project_service.require_project()
         previous_outputs = _output_ports(previous)
         current_outputs = {port.name: port for port in current.outputs}
-        removed_output_names = [
-            name
-            for name, previous_port in previous_outputs.items()
-            if name not in current_outputs or current_outputs[name].data_type != previous_port['data_type']
-        ]
+        removed_output_names = [name for name, previous_port in previous_outputs.items() if name not in current_outputs]
 
         current_input_names = {port.name for port in current.inputs}
         previous_inputs = _input_ports(previous)
         removed_input_names = [
-            name
-            for name, previous_port in previous_inputs.items()
-            if name not in current_input_names or _input_type(current, name) != previous_port['data_type']
+            name for name, previous_port in previous_inputs.items() if name not in current_input_names
         ]
 
         with project.state_db.transaction():

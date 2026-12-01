@@ -11,11 +11,13 @@ from typing import Any
 
 import pandas as pd
 
+from bulletjournal.datasets import Dataset
 from bulletjournal.domain.enums import ArtifactRole, ArtifactState, LineageMode, NodeKind, StorageKind
 from bulletjournal.domain.errors import InvalidRequestError, NotFoundError
 from bulletjournal.domain.graph_bindings import resolve_input_binding
 from bulletjournal.domain.hashing import combine_hashes, hash_json
 from bulletjournal.domain.models import constant_artifact_name, constant_data_type
+from bulletjournal.domain.type_system import is_tabular
 from bulletjournal.services.graph_service import GraphService
 from bulletjournal.storage.project_lock import ProjectLock
 from bulletjournal.utils import utc_now_iso
@@ -596,10 +598,12 @@ class ArtifactService:
         }
 
     def _download_dataframe_csv(self, project, head: dict[str, Any]) -> dict[str, Any]:
-        if head.get('data_type') != 'pandas.DataFrame':
+        if not is_tabular(head.get('data_type')):
             raise InvalidRequestError('CSV downloads are only available for DataFrame artifacts.')
         self._validate_dataframe_download_size(head, label='CSV')
         frame = project.object_store.load_value(str(head['artifact_hash']), str(head['data_type']))
+        if isinstance(frame, Dataset):
+            frame = frame.df
         csv_bytes = frame.to_csv(index=False).encode('utf-8')
         return {
             'kind': 'bytes',
@@ -609,10 +613,17 @@ class ArtifactService:
         }
 
     def _download_dataframe_xlsx(self, project, head: dict[str, Any]) -> dict[str, Any]:
-        if head.get('data_type') != 'pandas.DataFrame':
+        if not is_tabular(head.get('data_type')):
             raise InvalidRequestError('XLSX downloads are only available for DataFrame artifacts.')
         self._validate_dataframe_download_size(head, label='XLSX')
         frame = project.object_store.load_value(str(head['artifact_hash']), str(head['data_type']))
+        if isinstance(frame, Dataset):
+            frame = frame.df.copy()
+            # Excel cannot represent timezone-aware timestamps. Retain UTC
+            # explicitly in this ordinary, non-semantic table export.
+            for name in frame.columns:
+                if isinstance(frame[name].dtype, pd.DatetimeTZDtype):
+                    frame[name] = frame[name].map(lambda value: None if pd.isna(value) else value.isoformat())
         buffer = io.BytesIO()
         frame.to_excel(buffer, index=False, engine='openpyxl')
         return {

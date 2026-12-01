@@ -39,6 +39,14 @@ bulletjournal export . testproject.zip
 bulletjournal import testproject.zip restored-study
 ```
 
+## Typed tables
+
+`bulletjournal.datasets.Dataset` pairs an ordinary pandas frame (`.df`) with an
+immutable description. Installed providers can register custom dataset types.
+Publishing and loading validate the concrete type;
+Parquet downloads retain its schema and annotations. See
+[Notebook Authoring](docs/NOTEBOOK_AUTHORING.md#typed-datasets) for an example.
+
 ## Project layout
 
 ```text
