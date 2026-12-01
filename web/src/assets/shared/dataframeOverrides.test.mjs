@@ -132,7 +132,9 @@ test('typed dataset artifacts use the table viewer, concrete labels, description
     assert.ok(downloads.some((element) => element.props.children === 'Download Parquet'))
     assert.ok(downloads.some((element) => element.props.href.endsWith('?format=csv')))
     assert.ok(downloads.some((element) => element.props.href.endsWith('?format=xlsx')))
-    assert.ok(all.some((element) => element.type === 'p' && element.props.children.includes('do not preserve the dataset type')))
+    const descriptionPanel = all.find((element) => element.props.className === 'artifact-description')
+    assert.ok(descriptionPanel)
+    assert.equal(elements(descriptionPanel).some((element) => element.type === 'p'), false)
   }
   const large = elements(ArtifactCard({ artifact: { ...artifact, tabular: true, size_bytes: 100_000_001 } }))
   assert.equal(large.filter((element) => element.type === 'a').length, 1)

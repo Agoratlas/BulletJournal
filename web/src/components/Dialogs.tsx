@@ -219,7 +219,7 @@ export function SaveDashboardDialog({
             }}
             placeholder="Evaluation dashboard"
           />
-          {invalidTitle ? <span className="field-note error">Dashboard title is required.</span> : <span className="field-note">A dashboard node and JSON document will be created from this standalone view.</span>}
+          {invalidTitle ? <span className="field-note error">Dashboard title is required.</span> : null}
         </label>
         <label>
           <span>Dashboard ID</span>
@@ -237,9 +237,7 @@ export function SaveDashboardDialog({
             <span className="field-note error">This dashboard ID is already used by another block.</span>
           ) : invalidDashboardId ? (
             <span className="field-note error">Dashboard ID is required.</span>
-          ) : (
-            <span className="field-note">This becomes the dashboard block ID and JSON filename.</span>
-          )}
+          ) : null}
         </label>
         <div className="dialog-actions">
           <button type="button" className="secondary" onClick={onClose}>Cancel</button>
@@ -411,7 +409,6 @@ export function CreatePipelineDialog({
         <label>
           <span>Resulting node IDs</span>
           <input value={suffixedNodeIds.join(', ')} readOnly spellCheck={false} />
-          <span className="field-note">Preview of the nodes created from this pipeline template.</span>
         </label>
         <div className="dialog-actions">
           <button type="button" className="secondary" onClick={onClose}>Cancel</button>
@@ -487,7 +484,7 @@ export function CreateOrganizerPortDialog({ suggestedName, existingNames, onClos
             ? <span className="field-note error">Port name is required.</span>
             : duplicateName
               ? <span className="field-note error">This organizer already has a lane with that name.</span>
-            : <span className="field-note">Shown on both sides of the organizer.</span>}
+            : null}
         </label>
         <div className="dialog-actions">
           <button type="button" className="secondary" onClick={onClose}>Cancel</button>

@@ -108,7 +108,6 @@ export function ArtifactCard({ artifact, typeCatalog }: { artifact: ArtifactReco
       {description ? (
         <details className="artifact-description">
           <summary>Dataset description</summary>
-          <p>Parquet downloads preserve this description. CSV and Excel exports are ordinary tables and do not preserve the dataset type, column specifications, or annotations.</p>
           <pre>{JSON.stringify(description, null, 2)}</pre>
         </details>
       ) : null}

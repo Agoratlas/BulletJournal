@@ -267,7 +267,7 @@ export function NodeInspector({
                 setNodeIdTouched(true)
                 setDraftNodeId(normalizeNodeId(event.target.value))
               }} placeholder="notebook_id" spellCheck={false} disabled={Boolean(nodeIdEditDisabledReason)} />
-              {duplicateId ? <span className="field-note error">This ID is already used by another node.</span> : !resolvedNodeId ? <span className="field-note error">Node ID is required.</span> : nodeIdEditDisabledReason ? <span className="field-note">{nodeIdEditDisabledReason}</span> : <span className="field-note">Node IDs are stored as snake_case and used in graph references.</span>}
+              {duplicateId ? <span className="field-note error">This ID is already used by another node.</span> : !resolvedNodeId ? <span className="field-note error">Node ID is required.</span> : nodeIdEditDisabledReason ? <span className="field-note">{nodeIdEditDisabledReason}</span> : null}
             </label>
             <div className="dialog-actions">
               <button type="button" className="secondary" onClick={cancelRename}>Cancel</button>

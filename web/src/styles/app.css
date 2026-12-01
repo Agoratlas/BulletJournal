@@ -2606,11 +2606,6 @@ label span,
   cursor: pointer;
 }
 
-.artifact-description p {
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .artifact-description pre {
   max-height: 360px;
   overflow: auto;

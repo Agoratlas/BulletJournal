@@ -125,6 +125,7 @@ def prepare_dataframe(
     modifier_overrides: dict[str, Any],
     transient_modifiers: dict[str, Any],
     dataframe: pd.DataFrame | None = None,
+    display_containers: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     del transient_modifiers
     max_text_lines = modifier_overrides.get(
@@ -133,7 +134,7 @@ def prepare_dataframe(
     if isinstance(max_text_lines, bool) or not isinstance(max_text_lines, int) or not 1 <= max_text_lines <= 10:
         raise InvalidRequestError('DataFrame max_text_lines must be an integer from 1 to 10.')
     table_frame, resolved_modifiers = dataframe_view(
-        dataset_path, default_modifiers, modifier_overrides, dataframe=dataframe
+        dataset_path, default_modifiers, modifier_overrides, dataframe=dataframe, display_containers=display_containers
     )
     schema = table_frame.collect_schema()
     column_names = list(schema.names())
@@ -164,6 +165,7 @@ def dataframe_view(
     modifier_overrides: dict[str, Any],
     *,
     dataframe: pd.DataFrame | None = None,
+    display_containers: bool = False,
 ) -> tuple[pl.LazyFrame, dict[str, Any]]:
     if dataframe is not None:
         # Container cells are presentation values, not Arrow structs/maps. This
@@ -177,6 +179,8 @@ def dataframe_view(
         frame = pl.from_pandas(display).lazy()
     else:
         frame = pl.LazyFrame() if dataset_path is None else pl.scan_parquet(dataset_path)
+        if display_containers and dataset_path is not None:
+            frame = _display_parquet_containers(frame, dataset_path)
     schema = frame.collect_schema()
     column_id_map = {str(name): name for name in schema.names()}
     resolved_page = resolve_page(default_modifiers, modifier_overrides)
@@ -185,3 +189,44 @@ def dataframe_view(
     frame = frame_with_filters(frame, resolved_filters, column_id_map)
     frame = frame_with_sort(frame, resolved_sort, column_id_map)
     return frame, {'page': resolved_page, 'sort': resolved_sort, 'filters': resolved_filters}
+
+
+def _display_parquet_containers(frame: pl.LazyFrame, path: Path) -> pl.LazyFrame:
+    """Render nested cells lazily using only the physical schema, with no Dataset checks."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    def python_value(value, dtype):
+        if value is None:
+            return None
+        if pa.types.is_map(dtype):
+            # Polars represents Arrow maps as lists of key/value structs.
+            return {
+                python_value(item['key'], dtype.key_type): python_value(item['value'], dtype.item_type)
+                for item in value
+            }
+        if pa.types.is_list(dtype) or pa.types.is_large_list(dtype):
+            return [python_value(item, dtype.value_type) for item in value]
+        if pa.types.is_timestamp(dtype):
+            return pd.Timestamp(value).as_unit('ns')
+        return value
+
+    def expression(field):
+        def display(series):
+            return pl.Series(
+                series.name,
+                [
+                    None if value is None else repr(python_value(value, field.type))
+                    for value in series.to_arrow().to_pylist()
+                ],
+                dtype=pl.String,
+            )
+
+        return pl.col(field.name).map_batches(display, return_dtype=pl.String, is_elementwise=True)
+
+    expressions = [
+        expression(field)
+        for field in pq.read_schema(path)
+        if pa.types.is_list(field.type) or pa.types.is_large_list(field.type) or pa.types.is_map(field.type)
+    ]
+    return frame.with_columns(expressions) if expressions else frame

@@ -258,7 +258,6 @@ export function DashboardPage({
         {dashboardQuery.isLoading ? (
           <div className="panel assets-empty-state">
             <h2>Loading dashboard</h2>
-            <p>Fetching the saved dashboard document.</p>
           </div>
         ) : null}
 
@@ -272,7 +271,6 @@ export function DashboardPage({
         {!dashboardQuery.isLoading && !dashboardQuery.isError && assetsLoading ? (
           <div className="panel assets-empty-state">
             <h2>Loading dashboard assets</h2>
-            <p>Fetching assets for the configured notebook sources.</p>
           </div>
         ) : null}
 
@@ -287,7 +285,7 @@ export function DashboardPage({
           {!dashboardQuery.isLoading && !dashboardQuery.isError && !visiblePanels.length ? (
             <div className="panel assets-empty-state">
               <h2>{search ? 'No visible assets match this search' : dashboardId === FAVORITES_DASHBOARD_ID && !orderedPanels.length ? 'No favorite assets yet' : 'No visible panels'}</h2>
-              <p>{search ? 'Try another title or notebook/asset id.' : dashboardId === FAVORITES_DASHBOARD_ID && !orderedPanels.length ? 'Click the star on an asset to add it to this dashboard.' : 'This dashboard does not currently expose any visible asset panels.'}</p>
+              {search ? <p>Try another title or notebook/asset id.</p> : dashboardId === FAVORITES_DASHBOARD_ID && !orderedPanels.length ? <p>Click the star on an asset to add it to this dashboard.</p> : null}
             </div>
           ) : null}
 

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 import bulletjournal.runtime.assets as runtime_assets
 from bulletjournal.api.routes import artifacts, assets
+from bulletjournal.datasets import Column, Dataset
 from bulletjournal.domain.enums import ArtifactRole, LineageMode
 from bulletjournal.domain.errors import InvalidRequestError
 from bulletjournal.domain.models import AssetDeclaration, Port
@@ -294,6 +295,71 @@ def test_asset_prepare_service_prepares_empty_dataframe_artifact(tmp_path) -> No
     )
     assert downloaded.empty
     assert list(downloaded.columns) == []
+
+
+@pytest.mark.parametrize('containers', [False, True])
+def test_dataset_artifact_preview_never_loads_or_validates_dataset(tmp_path, monkeypatch, containers) -> None:
+    context = RuntimeContext(
+        project_root=init_project_root(tmp_path / 'project').root,
+        node_id='producer',
+        run_id='dataset-preview',
+        source_hash='producer-source',
+        lineage_mode=LineageMode.MANAGED,
+        bindings={},
+        outputs={'table': Port(name='table', data_type='Dataset', role=ArtifactRole.OUTPUT)},
+    )
+    frame = pd.DataFrame({'value': pd.Series(range(12), dtype='Int64')})
+    columns = {}
+    if containers:
+        frame['items'] = [[str(index), 'hello'] for index in range(12)]
+        frame['mapping'] = [{index: ['hello', None]} for index in range(12)]
+        columns = {'items': Column(list[str]), 'mapping': Column(dict[int, list[str | None]])}
+    dataset = Dataset(frame, columns=columns)
+    context.finalize_value_push(name='table', value=dataset, data_type='Dataset', role=ArtifactRole.OUTPUT)
+    service = AssetPrepareService(
+        _FakeProjectService(project=SimpleNamespace(state_db=context.db, object_store=context.object_store))
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Artifact previews must not load or validate a Dataset')
+
+    monkeypatch.setattr(context.object_store, 'load_value', forbidden)
+    monkeypatch.setattr(Dataset, 'validate', forbidden)
+    response = service.prepare_artifact_dataframe(
+        'producer',
+        'table',
+        artifact_version_id=None,
+        modifier_overrides={'sort': [{'column': 'value', 'direction': 'desc'}]},
+        transient_modifiers={},
+    )
+    table = response['payloads']['table']
+    assert table['rows_total'] == 12
+    assert len(table['rows']) == 10
+    assert [row['value'] for row in table['rows']] == list(range(11, 1, -1))
+    if containers:
+        assert table['rows'][0]['items'] == repr(frame.iloc[11]['items'])
+        assert table['rows'][0]['mapping'] == repr(frame.iloc[11]['mapping'])
+    downloaded = service.download_dataframe_preview(
+        'producer',
+        'table',
+        version_id=None,
+        modifier_overrides={'sort': [{'column': 'value', 'direction': 'desc'}]},
+        artifact=True,
+    )
+    exported = pd.read_parquet(io.BytesIO(downloaded))
+    assert exported.shape == (10, len(frame.columns))
+    assert exported['value'].tolist() == list(range(11, 1, -1))
+    if containers:
+        assert exported.iloc[0]['items'] == table['rows'][0]['items']
+        assert exported.iloc[0]['mapping'] == table['rows'][0]['mapping']
+        filtered = service.download_dataframe_preview(
+            'producer',
+            'table',
+            version_id=None,
+            artifact=True,
+            modifier_overrides={'filters': [{'kind': 'regex', 'column': 'items', 'pattern': 'hello'}]},
+        )
+        assert len(pd.read_parquet(io.BytesIO(filtered))) == 10
 
 
 def _dataframe_asset_context(tmp_path) -> RuntimeContext:

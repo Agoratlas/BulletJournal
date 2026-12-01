@@ -11,7 +11,6 @@ from bulletjournal.assets.collection_utils import collection_child_definition, c
 from bulletjournal.assets.group_normalization import normalize_group_normalization
 from bulletjournal.assets.prepare_utils import ALLOWED_PAGE_SIZES, backing_dataset_object
 from bulletjournal.assets.registry import asset_registration_for_type_id
-from bulletjournal.datasets import Dataset
 from bulletjournal.domain.errors import InvalidRequestError, NotFoundError
 from bulletjournal.domain.type_system import is_tabular
 
@@ -32,6 +31,7 @@ class AssetPrepareService:
         panel_context: dict[str, Any] | None = None,
         artifact: bool = False,
     ) -> bytes:
+        import pyarrow as pa
         import pyarrow.parquet as pq
 
         from bulletjournal.assets.types.dataframe import dataframe_view
@@ -84,21 +84,23 @@ class AssetPrepareService:
             expires_at=(datetime.now(tz=UTC) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
         )
         try:
-            dataframe = None
             if not is_empty:
-                if artifact and head.get('data_type') != 'pandas.DataFrame':
-                    value = project.object_store.load_value(artifact_hash, str(head['data_type']))
-                    dataframe = value.df if isinstance(value, Dataset) else None
-                else:
-                    dataset_path = project.object_store.load_file_path(artifact_hash)
+                dataset_path = project.object_store.load_file_path(artifact_hash)
             frame, resolved_modifiers = dataframe_view(
-                dataset_path, default_modifiers, modifier_overrides, dataframe=dataframe
+                dataset_path,
+                default_modifiers,
+                modifier_overrides,
+                display_containers=artifact and head.get('data_type') != 'pandas.DataFrame',
             )
             page = resolved_modifiers['page']
             buffer = io.BytesIO()
             table = frame.slice(page['index'] * page['size'], page['size']).collect().to_arrow()
             if dataset_path is not None:
-                table = table.replace_schema_metadata(pq.read_schema(dataset_path).metadata)
+                source_schema = pq.read_schema(dataset_path)
+                if table.schema.types == source_schema.types:
+                    table = pa.Table.from_arrays(table.columns, schema=source_schema)
+                # Rendered container strings no longer match the Dataset's physical
+                # schema, so export them as a plain table without its description.
             pq.write_table(table, buffer)
             return buffer.getvalue()
         finally:
@@ -271,10 +273,6 @@ class AssetPrepareService:
             expires_at=(datetime.now(tz=UTC) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
         )
         try:
-            dataframe = None
-            if head.get('data_type') != 'pandas.DataFrame' and dataset_path is not None:
-                value = project.object_store.load_value(artifact_hash, str(head['data_type']))
-                dataframe = value.df if isinstance(value, Dataset) else None
             payloads, resolved_modifiers = prepare_dataframe(
                 dataset_path=dataset_path,
                 definition={},
@@ -286,7 +284,7 @@ class AssetPrepareService:
                 },
                 modifier_overrides=modifier_overrides,
                 transient_modifiers=transient_modifiers,
-                dataframe=dataframe,
+                display_containers=head.get('data_type') != 'pandas.DataFrame',
             )
         finally:
             project.state_db.release_object_lease(lease_id)

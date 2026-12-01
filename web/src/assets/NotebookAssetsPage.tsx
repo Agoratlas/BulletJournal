@@ -115,7 +115,6 @@ export function NotebookAssetsPage({
         {assetsQuery.isLoading ? (
           <div className="panel assets-empty-state">
             <h2>Loading assets</h2>
-            <p>Fetching the current notebook asset heads.</p>
           </div>
         ) : null}
 
@@ -136,7 +135,6 @@ export function NotebookAssetsPage({
         {!assetsQuery.isLoading && !assetsQuery.isError && assets.length === 0 ? (
           <div className="panel assets-empty-state">
             <h2>No assets declared</h2>
-            <p>This notebook has not declared any assets with <code>assets.push(...)</code>.</p>
           </div>
         ) : null}
 
@@ -144,7 +142,7 @@ export function NotebookAssetsPage({
           {!assetsQuery.isLoading && !assetsQuery.isError && assets.length > 0 && visiblePanels.length === 0 ? (
             <div className="panel assets-empty-state">
               <h2>{search ? 'No visible assets match this search' : 'No visible panels'}</h2>
-              <p>{search ? 'Try another title or notebook/asset id.' : 'This dashboard does not currently expose any visible asset panels.'}</p>
+              {search ? <p>Try another title or notebook/asset id.</p> : null}
             </div>
           ) : null}
           {visiblePanels.map((panel) => {
