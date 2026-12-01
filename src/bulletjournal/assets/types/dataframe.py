@@ -200,11 +200,9 @@ def _display_parquet_containers(frame: pl.LazyFrame, path: Path) -> pl.LazyFrame
         if value is None:
             return None
         if pa.types.is_map(dtype):
-            # Polars represents Arrow maps as lists of key/value structs.
-            return {
-                python_value(item['key'], dtype.key_type): python_value(item['value'], dtype.item_type)
-                for item in value
-            }
+            # Arrow maps may remain native (tuples) or become list/struct (dicts).
+            pairs = ((item['key'], item['value']) if isinstance(item, dict) else item for item in value)
+            return {python_value(key, dtype.key_type): python_value(item, dtype.item_type) for key, item in pairs}
         if pa.types.is_list(dtype) or pa.types.is_large_list(dtype):
             return [python_value(item, dtype.value_type) for item in value]
         if pa.types.is_timestamp(dtype):

@@ -4,13 +4,17 @@ import io
 from types import SimpleNamespace
 
 import pandas as pd
+import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import bulletjournal.runtime.assets as runtime_assets
 from bulletjournal.api.routes import artifacts, assets
-from bulletjournal.datasets import Column, Dataset
+from bulletjournal.assets.types.dataframe import prepare_dataframe
+from bulletjournal.datasets import Column, Dataset, write_dataset
 from bulletjournal.domain.enums import ArtifactRole, LineageMode
 from bulletjournal.domain.errors import InvalidRequestError
 from bulletjournal.domain.models import AssetDeclaration, Port
@@ -360,6 +364,52 @@ def test_dataset_artifact_preview_never_loads_or_validates_dataset(tmp_path, mon
             modifier_overrides={'filters': [{'kind': 'regex', 'column': 'items', 'pattern': 'hello'}]},
         )
         assert len(pd.read_parquet(io.BytesIO(filtered))) == 10
+
+
+@pytest.mark.parametrize('native_maps', [False, True])
+@pytest.mark.parametrize('nested', [False, True])
+def test_dataset_preview_handles_native_arrow_maps(tmp_path, monkeypatch, native_maps, nested) -> None:
+    values = [{7: ['hello', None]}, {}, None]
+    dtype = dict[int, list[str | None]]
+    if nested:
+        values = [[value] for value in values]
+        dtype = list[dtype | None]
+    dataset = Dataset(pd.DataFrame({'mapping': values}), columns={'mapping': Column(dtype)})
+    path = tmp_path / 'dataset.parquet'
+    write_dataset(dataset, path)
+    arrow_type = pq.read_schema(path).field('mapping').type
+    original_to_arrow = pl.Series.to_arrow
+
+    def native_value(value, physical_type):
+        if value is None:
+            return None
+        if pa.types.is_list(physical_type):
+            return [native_value(item, physical_type.value_type) for item in value]
+        if pa.types.is_map(physical_type):
+            pairs = [(item['key'], item['value']) if isinstance(item, dict) else item for item in value]
+            return [(key, native_value(item, physical_type.item_type)) for key, item in pairs]
+        return value
+
+    def to_arrow(series, *args, **kwargs):
+        array = original_to_arrow(series, *args, **kwargs)
+        if series.name == 'mapping' and series.dtype != pl.String:
+            return pa.array([native_value(value, arrow_type) for value in array.to_pylist()], type=arrow_type)
+        return array
+
+    if native_maps:
+        # Newer Polars versions retain Arrow map types; older ones emit list/struct.
+        monkeypatch.setattr(pl.Series, 'to_arrow', to_arrow)
+    payloads, _ = prepare_dataframe(
+        dataset_path=path,
+        definition={},
+        default_modifiers={},
+        modifier_overrides={},
+        transient_modifiers={},
+        display_containers=True,
+    )
+    assert [row['mapping'] for row in payloads['table']['rows']] == [
+        None if value is None else repr(value) for value in values
+    ]
 
 
 def _dataframe_asset_context(tmp_path) -> RuntimeContext:
