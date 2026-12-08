@@ -1,6 +1,8 @@
 """Installed, canonical dataset type discovery without notebook execution."""
 
 import warnings
+from collections.abc import Callable
+from dataclasses import dataclass
 from importlib import metadata
 from threading import RLock
 
@@ -11,6 +13,33 @@ _types = {'Dataset': Dataset}
 _discovered = False
 _discovering = False
 _lock = RLock()
+
+
+@dataclass(frozen=True)
+class AnnotationRules:
+    """Provider checks for every dataset, including a plain Dataset.
+
+    Listed dataset annotations bind physical names and clear on column removal.
+    """
+
+    validate_description: Callable[[Dataset], None]
+    validate_values: Callable[[Dataset], None]
+    column_bindings: tuple[str, ...] = ()
+
+
+_rules: dict[str, AnnotationRules] = {}
+
+
+def register_annotation_rules(provider: str, rules: AnnotationRules) -> None:
+    with _lock:
+        if _rules.setdefault(provider, rules) != rules:
+            raise DatasetValidationError(f'Conflicting annotation rules for {provider}', code='registry')
+
+
+def annotation_rules():
+    discover_dataset_types()
+    with _lock:
+        return tuple(_rules.values())
 
 
 def register_dataset_type(cls: type[Dataset]) -> type[Dataset]:

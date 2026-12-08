@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from bulletjournal.datasets import (
+    AnnotationRules,
     AnnotationValue,
     Column,
     Dataset,
@@ -23,6 +24,7 @@ from bulletjournal.datasets import (
     get_dataset_type,
     get_dataset_types,
     read_dataset,
+    register_annotation_rules,
     register_dataset_type,
     registry,
     write_dataset,
@@ -32,6 +34,7 @@ from bulletjournal.datasets.codec import METADATA_KEY, _description_bytes, arrow
 
 @pytest.fixture(autouse=True)
 def isolated_registry(monkeypatch):
+    monkeypatch.setattr(registry, '_rules', {})
     monkeypatch.setattr(registry, '_types', {'Dataset': Dataset})
     monkeypatch.setattr(registry, '_discovered', True)
     monkeypatch.setattr(registry, '_discovering', False)
@@ -42,6 +45,63 @@ def roundtrip(dataset):
     write_dataset(dataset, buffer)
     buffer.seek(0)
     return read_dataset(buffer)
+
+
+def test_provider_binding_on_plain_dataset():
+    calls = []
+
+    def description(dataset):
+        calls.append('description')
+        choice = dataset.annotations.get('choice')
+        if choice is not None and choice not in dataset.columns:
+            raise DatasetValidationError('Invalid choice')
+
+    def values(dataset):
+        calls.append('values')
+
+    register_annotation_rules('synthetic', AnnotationRules(description, values, ('choice',)))
+    frame = pd.DataFrame({'x': [1], 'y': [2]})
+    source = Dataset(frame, annotations={'choice': 'x', 'opaque': 'x'})
+    assert calls == ['description']
+    calls.clear()
+    loaded = roundtrip(source)
+    assert calls == ['description', 'values', 'description', 'values']
+    dropped = loaded.with_df(frame[['y']])
+    assert dropped.annotations == {'choice': None, 'opaque': 'x'}
+    assert roundtrip(dropped).with_df(frame).annotations == dropped.annotations
+    assert source.annotations['choice'] == 'x'
+    with pytest.raises(DatasetValidationError, match='Invalid choice'):
+        dropped.with_annotations(choice='x')
+
+
+def test_absent_descriptors_and_required_columns():
+    class Table(Dataset):
+        schema = Schema(columns={'id': Column(int, required=True), 'optional': Column(int)})
+
+    with pytest.raises(DatasetValidationError, match='id'):
+        Table(pd.DataFrame())
+    frame = pd.DataFrame({'id': [1]})
+    table = Table(frame)
+    assert list(table.describe()['columns']) == ['id']
+    with pytest.raises(DatasetValidationError, match='optional'):
+        Table(frame, columns={'optional': Column(int)})
+    with pytest.raises(DatasetValidationError, match='optional'):
+        table.with_df(frame, column_updates={'optional': Column(int)})
+
+
+def test_publication_rejects_removed_column_and_phantom_metadata():
+    source = Dataset(pd.DataFrame({'x': [1], 'optional': [2]}))
+    del source.df['optional']
+    with pytest.raises(DatasetValidationError, match='optional'):
+        source.describe()
+    with pytest.raises(DatasetValidationError, match='optional'):
+        write_dataset(source, io.BytesIO())
+    valid = Dataset(source.df)
+    description = valid.describe()
+    description['columns']['optional'] = Column(int).describe()
+    payload = external_payload(valid, metadata={METADATA_KEY: json.dumps(description).encode()})
+    with pytest.raises(DatasetValidationError, match='optional'):
+        read_dataset(payload)
 
 
 class Helper(AnnotationValue):
@@ -142,7 +202,7 @@ def test_inheritance_composition_strengthening_and_hook_order():
 
     assert get_dataset_ancestors(Child) == (Dataset, Base, Child)
     data = Child(pd.DataFrame({'id': pd.Series(['a'], dtype='string')}))
-    assert tuple(data.columns) == ('id', 'absent')
+    assert tuple(data.columns) == ('id',)
     assert data.annotations == {'a': 2, 'b': 3}
     assert calls == ['base description', 'child description']
     calls.clear()
@@ -209,13 +269,16 @@ def test_with_df_preserves_effective_descriptions_and_frame_identity():
     changed = original.with_df(frame)
     assert type(changed) is Example and changed.df is frame
     assert changed.columns['score'] == original.columns['score']
-    assert 'optional' in changed.columns and 'optional' not in changed.df
+    assert 'optional' not in changed.columns
     assert not changed.columns['new'].required and changed.columns['new'].nullable
     assert changed.primary_key == 'id' and changed.annotations == original.annotations
     replaced = changed.with_df(frame, column_updates={'score': Column(int)})
     assert not replaced.columns['score'].annotations
-    with pytest.raises(DatasetValidationError):
-        changed.with_df(frame.drop(columns='score'))
+    assert 'score' not in changed.with_df(frame.drop(columns='score')).columns
+    with pytest.raises(DatasetValidationError, match='optional'):
+        changed.with_df(frame, column_updates={'optional': Column(str)})
+    with pytest.raises(DatasetValidationError, match='id'):
+        changed.with_df(frame.drop(columns='id'))
 
 
 @pytest.mark.parametrize(
@@ -376,7 +439,7 @@ def test_canonical_scalar_roundtrip_and_physical_order():
             'nf': pd.Series([1.1, None], dtype='Float64'),
         }
     )
-    columns = {'s': Column(str), 'ni': Column(int | float), 'nf': Column(int | float), 'absent': Column(list[str])}
+    columns = {'s': Column(str), 'ni': Column(int | float), 'nf': Column(int | float)}
     data = Dataset(frame, columns=columns)
     decoded = roundtrip(data)
     assert list(decoded.df) == list(frame)
@@ -391,7 +454,7 @@ def test_canonical_scalar_roundtrip_and_physical_order():
     ]
     assert decoded.df.i.iloc[0] == 2**60 and decoded.df.ni.iloc[0] == 2**60
     assert decoded.df.d.iloc[0].nanosecond == 1
-    assert 'absent' in decoded.columns and 'absent' not in decoded.df
+    assert list(decoded.columns) == list(frame)
 
 
 @pytest.mark.parametrize('values', [[], [None, None], [[], []]])
@@ -516,7 +579,7 @@ def test_read_applies_current_schema_and_provider_semantics():
     # New optional absent defaults can be merged without inventing physical data.
     Evolving.schema = Schema(columns={'x': Column(int), 'new': Column(str)}, primary_key=None)
     decoded = read_dataset(io.BytesIO(original_bytes))
-    assert 'new' in decoded.columns and 'new' not in decoded.df
+    assert 'new' not in decoded.columns
     Evolving.schema = Schema(columns={'x': Column(int, required=True)}, primary_key=None)
     with pytest.raises(DatasetValidationError, match='weaken'):
         read_dataset(io.BytesIO(original_bytes))

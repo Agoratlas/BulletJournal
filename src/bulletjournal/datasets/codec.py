@@ -14,7 +14,7 @@ from .dtypes import dtype_from_description
 from .errors import DatasetValidationError
 from .model import Column, Dataset
 from .registry import get_dataset_type
-from .validation import is_missing, valid_scalar
+from .validation import is_missing, valid_scalar, validate_dataset_values
 
 METADATA_KEY = b'bulletjournal.dataset'
 _SCALAR_ARROW = {
@@ -213,6 +213,8 @@ def read_dataset(source: str | Path | BinaryIO) -> Dataset:
         if len(set(table.column_names)) != len(table.column_names):
             raise DatasetValidationError('Duplicate physical columns', code='physical_schema')
         frame_columns = {}
+        for name in columns.keys() - set(table.column_names):
+            raise DatasetValidationError('Descriptor for absent physical column', column=name, code='physical_schema')
         for field in table.schema:
             if field.name not in columns:
                 raise DatasetValidationError('Undescribed physical column', column=field.name, code='physical_schema')
@@ -246,7 +248,7 @@ def read_dataset(source: str | Path | BinaryIO) -> Dataset:
         dataset = cls(
             frame, columns=columns, primary_key=description['primary_key'], annotations=description['annotations']
         )
-        Dataset.validate(dataset)
+        validate_dataset_values(dataset)
         return dataset
     except DatasetValidationError as exc:
         raise exc.with_context(concrete_name, 'read') from exc

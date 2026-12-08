@@ -60,11 +60,15 @@ readings = Dataset(
 Provider classes define their own column guarantees and validation rules and are
 discovered through `bulletjournal.datasets` entry points.
 
-The wrapper preserves its concrete subtype, primary key, column descriptions and
-annotations. Copy a shared frame before editing it. `with_df` describes inferred
-scalar additions; ambiguous object and nested columns need explicit `Column`
-specifications. Construction checks descriptions and bindings; publishing and
-loading fully validate current row values through the Parquet codec.
+The class schema lists its possible columns. The instance description and Parquet
+metadata describe only physical columns. `with_df` preserves the subtype, primary
+key and descriptors for retained columns, even when a row filter returns no rows.
+Dropping a column discards its descriptor; adding the same name later uses its
+class default or dtype inference. Use `column_updates` for complete replacements
+and `column.with_annotations(...)` to update only selected annotation keys.
+Ambiguous object and nested columns need explicit `Column` specifications.
+Copy a shared frame before editing it. Construction checks descriptions and bindings;
+publishing and loading fully validate current row values through the Parquet codec.
 
 An ancestor output connected to a narrower dataset input is conditional: the
 actual wrapper must satisfy that input at runtime. Matching column names alone

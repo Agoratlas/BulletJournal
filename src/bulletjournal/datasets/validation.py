@@ -6,6 +6,15 @@ import numpy as np
 import pandas as pd
 
 from .errors import DatasetValidationError, ValidationIssue
+from .model import Dataset
+from .registry import annotation_rules
+
+
+def validate_dataset_values(dataset):
+    validate_values(dataset)
+    for rule in annotation_rules():
+        rule.validate_values(dataset)
+    Dataset._run_hooks(dataset, 'validate_semantics')
 
 
 def is_missing(value):

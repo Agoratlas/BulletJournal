@@ -50,7 +50,9 @@ class IntegrationRecords(Dataset):
         columns={
             'record_id': Column(str, required=True, nullable=False),
             'owner_id': Column(str),
-            'reading_count': Column(int, annotations={'metric': {'unit': 'readings'}}),
+            'reading_count': Column(
+                int, annotations={'metric': {'singular': 'reading', 'plural': 'readings', 'unit': 'readings'}}
+            ),
             'text': Column(str),
         },
         primary_key='record_id',
@@ -184,13 +186,11 @@ def _():
 def test_dataset_codec_dispatch_even_through_object_and_single_validation(monkeypatch, declared_type):
     value = _posts()
     calls = []
-    original = Dataset.validate
 
     def counted(self):
         calls.append(type(self).__name__)
-        return original(self)
 
-    monkeypatch.setattr(Dataset, 'validate', counted)
+    monkeypatch.setattr(IntegrationPosts, 'validate_semantics', counted, raising=False)
     serialized = serialize_value(value, declared_type)
     assert serialized['data_type'] == 'IntegrationPosts'
     assert serialized['bytes'].startswith(b'PAR1')

@@ -7,7 +7,7 @@ from typing import Self
 
 import pandas as pd
 
-from .annotations import freeze_annotations, thaw
+from .annotations import freeze_annotations, freeze_column_annotations, thaw
 from .dtypes import LogicalType, infer_dtype, parse_dtype, physical_compatible
 from .errors import DatasetValidationError
 
@@ -40,7 +40,7 @@ class Column:
             ('required', required),
             ('nullable', nullable),
             ('unique', unique),
-            ('annotations', freeze_annotations(annotations)),
+            ('annotations', freeze_column_annotations(annotations)),
         ):
             object.__setattr__(self, name, value)
 
@@ -151,14 +151,23 @@ class Dataset:
         if not isinstance(df, pd.DataFrame):
             raise DatasetValidationError('df must be a pandas DataFrame', code='shape')
         schema = type(self).schema
-        effective = dict(schema.columns)
-        for name, column in freeze_columns(columns).items():
+        Dataset._check_frame_names(df)
+        for name, column in schema.columns.items():
+            if column.required and name not in df:
+                raise DatasetValidationError('Required column is absent', column=name, code='required')
+        overrides = freeze_columns(columns)
+        for name, column in overrides.items():
+            if name not in df:
+                raise DatasetValidationError('Descriptor for absent column', column=name, code='description')
             if name in schema.columns:
                 check_refinement(name, column, schema.columns[name])
-            effective[name] = column
-        Dataset._check_frame_names(df)
+        effective = {}
         for name in df.columns:
-            if name not in effective:
+            if name in overrides:
+                effective[name] = overrides[name]
+            elif name in schema.columns:
+                effective[name] = schema.columns[name]
+            else:
                 try:
                     effective[name] = Column(infer_dtype(df[name].dtype))
                 except DatasetValidationError as exc:
@@ -204,44 +213,62 @@ class Dataset:
             if hook is not None:
                 hook(self)
 
-    def _validate_description(self):
+    def _check_described_columns(self):
         Dataset._check_frame_names(self.df)
         for name in self.df.columns:
             if name not in self.columns:
                 raise DatasetValidationError('Undescribed column; use with_df', column=name, code='description')
-        for name, column in self.columns.items():
+        for name in self.columns:
             if name not in self.df.columns:
-                if column.required or name == self.primary_key:
-                    raise DatasetValidationError('Required column is absent', column=name, code='required')
-            elif not physical_compatible(column._logical, self.df[name].dtype):
+                raise DatasetValidationError('Described column is absent; use with_df', column=name, code='description')
+
+    def _validate_description(self):
+        from .registry import annotation_rules
+
+        Dataset._check_described_columns(self)
+        for name, column in self.columns.items():
+            if not physical_compatible(column._logical, self.df[name].dtype):
                 raise DatasetValidationError(
                     f'Physical dtype {self.df[name].dtype} does not satisfy {column._logical.describe()}',
                     column=name,
                     code='dtype',
                 )
         Dataset._run_hooks(self, 'validate_description')
+        for rule in annotation_rules():
+            rule.validate_description(self)
 
     def validate(self) -> None:
-        from .validation import validate_values
+        from .validation import validate_dataset_values
 
         Dataset._validate_description(self)
-        validate_values(self)
-        Dataset._run_hooks(self, 'validate_semantics')
+        validate_dataset_values(self)
 
     def describe(self) -> dict[str, object]:
+        Dataset._check_described_columns(self)
         return {
             'type': type(self).__name__,
             'primary_key': self.primary_key,
             'annotations': thaw(self.annotations),
-            'columns': {name: column.describe() for name, column in self.columns.items()},
+            'columns': {name: self.columns[name].describe() for name in self.df.columns},
         }
 
     def with_df(self, frame: pd.DataFrame, *, column_updates: Mapping[str, Column] | None = None) -> Self:
+        from .registry import annotation_rules
+
+        if not isinstance(frame, pd.DataFrame):
+            raise DatasetValidationError('df must be a pandas DataFrame', code='shape')
+        retained = {name: column for name, column in self.columns.items() if name in frame}
+        annotations = thaw(self.annotations)
+        for rule in annotation_rules():
+            for key in rule.column_bindings:
+                name = annotations.get(key)
+                if isinstance(name, str) and name in self.columns and name not in retained:
+                    annotations[key] = None
         return type(self)(
             frame,
-            columns={**self.columns, **freeze_columns(column_updates)},
+            columns={**retained, **freeze_columns(column_updates)},
             primary_key=self.primary_key,
-            annotations=thaw(self.annotations),
+            annotations=annotations,
         )
 
     def with_annotations(self, **updates) -> Self:
