@@ -1,7 +1,33 @@
 from __future__ import annotations
 
 import ast
+import re
+import tokenize
+from io import StringIO
 from pathlib import Path
+
+
+def opens_in_app_view(path: Path) -> bool:
+    source = path.read_text(encoding='utf-8')
+    if 'app_view' not in source:
+        return False
+
+    from marimo._ast.parse import MarimoFileError, parse_notebook
+    from marimo._schemas.serialization import SetupCell
+
+    try:
+        notebook = parse_notebook(source, filepath=str(path))
+        if notebook is None:
+            return False
+        setup_code = next((cell.code for cell in notebook.cells if isinstance(cell, SetupCell)), '')
+        return any(
+            token.type == tokenize.COMMENT
+            and not token.line[: token.start[1]].strip()
+            and re.fullmatch(r'#\s*bulletjournal\s*:\s*app_view\s*', token.string) is not None
+            for token in tokenize.generate_tokens(StringIO(setup_code).readline)
+        )
+    except (MarimoFileError, SyntaxError, tokenize.TokenError):
+        return False
 
 
 def load_module_ast(path: Path) -> ast.Module:

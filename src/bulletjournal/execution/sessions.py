@@ -7,6 +7,7 @@ from pathlib import Path
 from subprocess import Popen
 
 from bulletjournal.execution.marimo_adapter import launch_editor
+from bulletjournal.parser.marimo_loader import opens_in_app_view
 
 
 @dataclass(slots=True)
@@ -50,6 +51,8 @@ class SessionManager:
         port = _free_port()
         base_url = f'/api/v1/edit/sessions/{session_id}'
         public_url = f'{public_base_url}{base_url}'
+        if opens_in_app_view(notebook_path):
+            public_url += '?view-as=present'
         process = launch_editor(
             notebook_path,
             host='127.0.0.1',

@@ -10,6 +10,13 @@ with app.setup:
     from bulletjournal.runtime import artifacts
 ```
 
+## Open in app view
+
+Add `# bulletjournal: app_view` on its own line in the Marimo setup cell and save.
+The next editor session opened from BulletJournal starts in app view. Use the
+pencil button to switch to code. Remove the comment and save to restore the code
+view default for new sessions.
+
 ## Supported patterns
 
 ```python

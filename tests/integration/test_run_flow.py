@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from bulletjournal.api.app import create_app
@@ -2335,7 +2336,12 @@ def test_template_backed_node_renders_node_id_in_notebook_source(tmp_path) -> No
     assert '{{NODE_ID}}' not in notebook_source
 
 
-def test_edit_run_url_authenticates_marimo_session(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ('setup_suffix', 'app_view'),
+    [('', False), ('\n    #  bulletjournal :  app_view', True), ('  # bulletjournal: app_view', False)],
+    ids=['untagged', 'standalone-tag', 'inline-tag'],
+)
+def test_edit_run_url_authenticates_marimo_session(tmp_path, setup_suffix: str, app_view: bool) -> None:
     project_root = init_project_root(tmp_path / 'project').root
     app = create_app(project_path=project_root)
 
@@ -2359,6 +2365,14 @@ def test_edit_run_url_authenticates_marimo_session(tmp_path) -> None:
         )
         assert patch.status_code == 200
 
+        if setup_suffix:
+            notebook_path = project_root / 'notebooks' / 'sample_node.py'
+            source = notebook_path.read_text(encoding='utf-8')
+            setup_import = '    from bulletjournal.runtime import artifacts, assets'
+            assert setup_import in source
+            source = source.replace(setup_import, f'{setup_import}{setup_suffix}', 1)
+            notebook_path.write_text(source, encoding='utf-8')
+
         run = client.post(
             '/api/v1/nodes/sample_node/run',
             json={'mode': 'edit_run', 'action': None},
@@ -2368,7 +2382,7 @@ def test_edit_run_url_authenticates_marimo_session(tmp_path) -> None:
         data = run.json()
         parsed = urllib.parse.urlparse(data['url'])
         assert data['mode'] == 'edit_run'
-        assert parsed.query == ''
+        assert parsed.query == ('view-as=present' if app_view else '')
 
         body = ''
         session_url = parsed.path
@@ -2377,6 +2391,7 @@ def test_edit_run_url_authenticates_marimo_session(tmp_path) -> None:
         for _ in range(50):
             response = client.get(session_url)
             if response.status_code == 200:
+                assert response.url.params.get('view-as') == ('present' if app_view else None)
                 body = response.text
                 break
             time.sleep(0.2)
