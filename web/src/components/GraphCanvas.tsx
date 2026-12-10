@@ -1025,7 +1025,7 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
         <div className="node-status-summaries">
           <button
             type="button"
-            className={`node-status-summary ${artifactsAreReady ? 'is-ready' : 'needs-attention'}`}
+            className={`node-status-summary ${artifactsAreReady ? (node.kind === 'notebook' && counts.ready === 0 ? 'is-empty' : 'is-ready') : 'needs-attention'}`}
             onClick={(event) => {
               event.stopPropagation()
               onOpenArtifacts(node.id)
@@ -1037,7 +1037,7 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
           {node.kind === 'notebook' ? (
             <button
               type="button"
-              className={`node-status-summary ${assetsAreReady ? 'is-ready' : 'needs-attention'}`}
+              className={`node-status-summary ${assetsAreReady ? (assetCounts.ready === 0 ? 'is-empty' : 'is-ready') : 'needs-attention'}`}
               onClick={(event) => {
                 event.stopPropagation()
                 onOpenAssets(node.id)

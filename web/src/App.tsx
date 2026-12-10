@@ -283,6 +283,8 @@ function App() {
   const [paletteInfoEntry, setPaletteInfoEntry] = useState<PaletteEntry | null>(null)
   const [showProjectInfo, setShowProjectInfo] = useState(false)
   const [templatesCollapsed, setTemplatesCollapsed] = useState(true)
+  const paletteToggleRef = useRef<HTMLButtonElement>(null)
+  const paletteSearchRef = useRef<HTMLInputElement>(null)
   const [showHiddenTemplates, setShowHiddenTemplates] = useState(false)
   const [paletteSearch, setPaletteSearch] = useState('')
   const [draggedPaletteEntry, setDraggedPaletteEntry] = useState<PaletteEntry | null>(null)
@@ -4712,8 +4714,8 @@ function App() {
             <button className="topbar-control" onClick={() => setShowProjectInfo(true)} disabled={!projectId} aria-label="Project info" title="Project info"><Info /></button>
             <div className="pipeline-controls">
               <button className={`topbar-control ${hasScheduledWork ? 'active-pipeline' : 'play-action'}`} onClick={handleRunAll} disabled={!projectId} aria-label="Run pipeline" title="Run pipeline"><Play /></button>
-              {hasScheduledWork && <ExecutionQueue running={executingNodes} queued={queuedNodes} clockOffsetMs={serverNowMs - clientNowAnchorMs}
-                onHover={setHoveredNoticeNodeId} onCenter={centerOnNode} onCancel={requestCancelExecution} />}
+              <ExecutionQueue running={executingNodes} queued={queuedNodes} clockOffsetMs={serverNowMs - clientNowAnchorMs}
+                onHover={setHoveredNoticeNodeId} onCenter={centerOnNode} onCancel={requestCancelExecution} />
             </div>
           </div>
         </div>
@@ -4722,25 +4724,32 @@ function App() {
       <section className="workspace-grid">
         <aside className={`sidebar left floating-panel ${templatesCollapsed ? 'collapsed' : ''}`}>
           <div className="panel template-sidebar">
-            <button
+            {templatesCollapsed ? <button
               className="block-rail-toggle"
-              onClick={() => setTemplatesCollapsed((current) => !current)}
-              aria-label={templatesCollapsed ? 'Open Blocks panel' : 'Collapse Blocks panel'}
-              title={templatesCollapsed ? 'Open Blocks panel' : 'Collapse Blocks panel'}
-              aria-expanded={!templatesCollapsed}
-              aria-controls="blocks-panel-content"
+              ref={paletteToggleRef}
+              onClick={(event) => {
+                setTemplatesCollapsed(false)
+                if (event.detail === 0) requestAnimationFrame(() => paletteSearchRef.current?.focus())
+              }}
+              aria-label="Open Blocks panel"
+              title="Open Blocks panel"
+              aria-expanded={false}
             >
               <Plus width={32} height={32} />
-            </button>
-            {!templatesCollapsed ? <div id="blocks-panel-content" className="template-sidebar-inner">
+            </button> : <div className="template-sidebar-inner" onKeyDown={(event) => {
+              if (event.key !== 'Escape') return
+              setTemplatesCollapsed(true)
+              requestAnimationFrame(() => paletteToggleRef.current?.focus())
+            }}>
               <div className="panel-header-row">
                 <h2>New block/pipeline</h2>
               </div>
               <input
+                ref={paletteSearchRef}
                 value={paletteSearch}
                 onChange={(event) => setPaletteSearch(event.target.value)}
-                placeholder="Search blocks or templates"
-                aria-label="Search blocks or templates"
+                placeholder="Search"
+                aria-label="Search"
               />
               <BlockPalette
                 entries={paletteEntries}
@@ -4761,7 +4770,7 @@ function App() {
                 <span className="toggle-switch" aria-hidden="true"><span /></span>
                 <span>Show hidden templates</span>
               </label>
-            </div> : null}
+            </div>}
           </div>
         </aside>
 
@@ -5250,41 +5259,47 @@ function App() {
 
       {showProjectInfo && liveSnapshot ? (
         <Modal title="Project info" onClose={() => setShowProjectInfo(false)} contentClassName="project-info-dialog-card">
-          <div className="project-info-section form-grid compact">
-            <h3>Editor settings</h3>
-            <label>
-              <span>Theme</span>
-              <select value={themeMode} onChange={(event) => setThemeMode(event.target.value as ThemeMode)}>
-                <option value="system">Same as system</option>
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-              </select>
-            </label>
-          </div>
-          <div className="stack-list subtle">
-            <div><span>ID</span><strong>{liveSnapshot.project.project_id}</strong></div>
-            <div><span>Root</span><strong>{liveSnapshot.project.project_root}</strong></div>
-            <div><span>Graph version</span><strong>{liveSnapshot.graph.meta.graph_version}</strong></div>
-            <div><span>Updated</span><strong>{formatTimestamp(liveSnapshot.graph.meta.updated_at)}</strong></div>
-            <div><span>Checkpoints</span><strong>{liveSnapshot.checkpoints.length}</strong></div>
-            <div><span>Recent run</span><strong>{liveSnapshot.runs[0]?.status ?? 'None'}</strong></div>
-          </div>
-          <div className="project-info-section">
-            <div className="panel-header-row">
-              <h3>Checkpoints</h3>
-              <button className="secondary" onClick={handleCreateCheckpoint}>Create</button>
-            </div>
-            <div className="stack-list checkpoint-list">
-              {liveSnapshot.checkpoints.map((checkpoint) => (
-                <div key={checkpoint.checkpoint_id} className="checkpoint-row">
-                  <div>
-                    <strong>{checkpoint.checkpoint_id}</strong>
-                    <span>{formatTimestamp(checkpoint.created_at)}</span>
-                  </div>
-                  <button className="secondary" onClick={() => handleRestoreCheckpoint(checkpoint.checkpoint_id)}>Restore</button>
+          <div className="project-info-content">
+            <section className="project-info-section">
+              <h4>Overview</h4>
+              <dl className="project-info-details">
+                <div className="project-info-location"><dt>Project ID</dt><dd>{liveSnapshot.project.project_id}</dd></div>
+                <div className="project-info-location"><dt>Project root</dt><dd>{liveSnapshot.project.project_root}</dd></div>
+                <div><dt>Graph version</dt><dd>{liveSnapshot.graph.meta.graph_version}</dd></div>
+                <div><dt>Last updated</dt><dd>{formatTimestamp(liveSnapshot.graph.meta.updated_at)}</dd></div>
+                <div><dt>Latest run</dt><dd>{liveSnapshot.runs[0]?.status ?? 'None'}</dd></div>
+              </dl>
+            </section>
+            <section className="project-info-section">
+              <h4>Editor settings</h4>
+              <label className="panel-header-row">
+                <span>Theme</span>
+                <select value={themeMode} onChange={(event) => setThemeMode(event.target.value as ThemeMode)}>
+                  <option value="system">Same as system</option>
+                  <option value="light">Light</option>
+                  <option value="dark">Dark</option>
+                </select>
+              </label>
+            </section>
+            <section className="project-info-section">
+              <div className="panel-header-row">
+                <h4>Checkpoints <span className="project-info-count">{liveSnapshot.checkpoints.length}</span></h4>
+                <button className="secondary" onClick={handleCreateCheckpoint}>Create checkpoint</button>
+              </div>
+              {liveSnapshot.checkpoints.length ? (
+                <div className="checkpoint-list">
+                  {liveSnapshot.checkpoints.map((checkpoint) => (
+                    <div key={checkpoint.checkpoint_id} className="checkpoint-row">
+                      <div>
+                        <strong>{checkpoint.checkpoint_id}</strong>
+                        <span>{formatTimestamp(checkpoint.created_at)}</span>
+                      </div>
+                      <button className="secondary" onClick={() => handleRestoreCheckpoint(checkpoint.checkpoint_id)}>Restore</button>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              ) : <p className="muted-copy">No checkpoints yet.</p>}
+            </section>
           </div>
         </Modal>
       ) : null}

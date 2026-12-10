@@ -47,9 +47,14 @@ type QueueProps = {
 
 export function ExecutionQueue({ running, queued, clockOffsetMs, onCancel, onHover, onCenter }: QueueProps) {
   const [open, setOpen] = useState(false)
+  const active = running.length + queued.length > 0
   const container = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
+    if (!active) {
+      setOpen(false)
+      return
+    }
     if (!open) return
     function outside(event: PointerEvent) {
       if (!container.current?.contains(event.target as Node)) setOpen(false)
@@ -67,14 +72,15 @@ export function ExecutionQueue({ running, queued, clockOffsetMs, onCancel, onHov
       document.removeEventListener('keydown', escape)
       onHover(null)
     }
-  }, [open, onHover])
+  }, [active, open, onHover])
 
-  return <div className="execution-queue" ref={container}>
-    <button className="topbar-control queue-counter" ref={trigger} aria-expanded={open} aria-controls="execution-queue-panel"
+  return <div className={`execution-queue${active ? ' is-active' : ''}`} ref={container} aria-hidden={!active}>
+    <button className="topbar-control queue-counter" ref={trigger} tabIndex={active ? undefined : -1}
+      aria-expanded={active && open} aria-controls={active && open ? 'execution-queue-panel' : undefined}
       title="Notebook queue" onClick={() => setOpen(!open)}>
       <span>{running.length} running</span><span>{queued.length} queued</span>
     </button>
-    {open && <div className="panel queue-panel" id="execution-queue-panel" aria-label="Notebook queue" role="region">
+    {active && open && <div className="panel queue-panel" id="execution-queue-panel" aria-label="Notebook queue" role="region">
       {([['Running', running], ['Queued', queued]] as const).map(([heading, nodes]) => nodes.length > 0 && (
         <ul key={heading} aria-label={`${heading} notebooks`}>{nodes.map(node => (
           <li key={node.id} onPointerEnter={() => onHover(node.id)} onPointerLeave={() => onHover(null)}
