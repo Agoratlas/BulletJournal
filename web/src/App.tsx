@@ -2,9 +2,9 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Connection, EdgeChange, Node } from 'reactflow'
 
-import { appBasePath, appUrl, cancelRun, clearConstantValue, createCheckpoint, currentProject, dashboardUrl, dismissNotice, downloadNotebookSource, getConstantValue, getDashboard, getSnapshot, listNodeAssets, listSessions, notebookAssetsUrl, notebookDownloadUrl, patchDashboard, patchGraph, redoGraphTombstone, restoreCheckpoint, restoreGraphTombstone, runAll, runNode, runSelection, setArtifactState, setConstantValue, setNodeOutputsState, stopSession, uploadConstantFile } from './lib/api'
+import { appBasePath, appUrl, cancelNodeRun, clearConstantValue, createCheckpoint, currentProject, dashboardUrl, dismissNotice, downloadNotebookSource, getConstantValue, getDashboard, getSnapshot, listNodeAssets, listSessions, notebookAssetsUrl, notebookDownloadUrl, patchDashboard, patchGraph, redoGraphTombstone, restoreCheckpoint, restoreGraphTombstone, runAll, runNode, runSelection, setArtifactState, setConstantValue, setNodeOutputsState, stopSession, uploadConstantFile } from './lib/api'
 import { parseStrictJson } from './lib/strictJson'
-import { CONSTANT_NODE_HEIGHT, CONSTANT_NODE_PORT_CENTER_OFFSET, CONSTANT_NODE_WIDTH, GRID_SIZE, ORGANIZER_NODE_PORT_CENTER_OFFSET, PORT_ROW_HEIGHT, STANDARD_NODE_PORT_CENTER_OFFSET, activeRunNodeId, artifactFor, artifactsForDisplay, currentRun, dependencyNodeIds, formatTimestamp, globalArtifactCounts, inputState, inputsForNode, outputsForNode, queuedRunNodeIds, templateByRef } from './lib/helpers'
+import { CONSTANT_NODE_HEIGHT, CONSTANT_NODE_PORT_CENTER_OFFSET, CONSTANT_NODE_WIDTH, GRID_SIZE, ORGANIZER_NODE_PORT_CENTER_OFFSET, PORT_ROW_HEIGHT, STANDARD_NODE_PORT_CENTER_OFFSET, artifactFor, artifactsForDisplay, dependencyNodeIds, formatTimestamp, globalArtifactCounts, inputState, inputsForNode, outputsForNode, templateByRef } from './lib/helpers'
 import { areaSettings, type AreaColorKey, type AreaTitlePosition } from './lib/area'
 import { useDocumentMetadata } from './lib/documentMetadata'
 import { FAVORITES_DASHBOARD_ID } from './lib/api'
@@ -17,10 +17,11 @@ import { BlockPalette } from './components/BlockPalette'
 import { ActionButtons } from './components/ActionButtons'
 import { ConfirmDialog, CreateNotebookDialog, CreateOrganizerPortDialog, CreatePipelineDialog, EditAreaDialog, EditConstantDialog, EditOrganizerDialog, Modal } from './components/Dialogs'
 import { GraphCanvas } from './components/GraphCanvas'
+import { ExecutionQueue } from './components/ExecutionQueue'
 import { NotebookInputDialog } from './components/NotebookInputDialog'
 import { draftEdgeId, draftInputFromConnection, notebookDraftOperations, snapshotWithNotebookDrafts, type NotebookDraft, type NotebookDraftInput, type NotebookDraftInputEdit } from './lib/notebookDrafts'
 import { approveConnections, connectionTypesForOperations } from './lib/connectionConfirmation'
-import { Info, Play, Plus, Redo, Stop, Undo, X } from './components/Icons'
+import { Info, Play, Plus, Redo, Undo, X } from './components/Icons'
 import { NodeInspector } from './components/NodeInspector'
 import { NoticeOverlay } from './components/NoticeOverlay'
 import { SessionLoadingScreen } from './components/SessionLoadingScreen'
@@ -219,6 +220,11 @@ type ConfirmationState =
     }
   | {
       kind: 'run-all'
+    }
+  | {
+      kind: 'cancel-execution'
+      nodeId: string
+      runId: string
     }
   | {
       kind: 'node-outputs-state'
@@ -3819,16 +3825,19 @@ function App() {
     }
   }
 
-  async function handleCancelRun() {
-    if (!projectId || !liveSnapshot) {
-      return
+  async function handleCancelNodeRun(runId: string, nodeId: string) {
+    try {
+      await cancelNodeRun(runId, nodeId)
+      await refreshSnapshotNow()
+    } catch (err) {
+      reportClientError(`cancel:${nodeId}`, 'cancel_failed', err instanceof Error ? err.message : 'Could not stop notebook.', { nodeId })
     }
-    const active = currentRun(liveSnapshot)
-    if (!active) {
-      return
-    }
-    await cancelRun(active.run_id)
-    await refreshSnapshot()
+  }
+
+  function requestCancelExecution(node: NodeRecord) {
+    const state = node.orchestrator_state
+    if (state?.status !== 'running' && state?.status !== 'queued') return
+    setConfirmationState({ kind: 'cancel-execution', nodeId: node.id, runId: state.run_id })
   }
 
   async function handleEdgeChanges(changes: EdgeChange[]) {
@@ -4326,15 +4335,9 @@ function App() {
     }
   }
 
-  function handleFocusNotice(notice: AppNotice) {
-    if (!notice.node_id) {
-      return
-    }
-    selectSingleNode(notice.node_id)
-    setNoticeFocusRequest({
-      nodeId: notice.node_id,
-      token: Date.now(),
-    })
+  function centerOnNode(nodeId: string) {
+    selectSingleNode(nodeId)
+    setNoticeFocusRequest({ nodeId, token: Date.now() })
   }
 
   async function clearNodeRuntimeNotices(nodeId: string) {
@@ -4621,14 +4624,13 @@ function App() {
     : { ready: 0, stale: 0, pending: 0 }
   const artifactsAreReady = counts.pending === 0 && counts.stale === 0
   const assetsAreReady = assetCounts.pending === 0 && assetCounts.stale === 0
-  const activeRun = liveSnapshot ? currentRun(liveSnapshot) : null
-  const runningNodeId = liveSnapshot ? activeRunNodeId(liveSnapshot, activeRun) : null
-  const queuedNodeIds = liveSnapshot ? queuedRunNodeIds(liveSnapshot, activeRun) : []
-  const completedNodeIds = liveSnapshot
-    ? liveSnapshot.graph.nodes
-      .filter((node) => node.orchestrator_state?.status === 'succeeded')
-      .map((node) => node.id)
-    : []
+  const executingNodes = liveSnapshot?.graph.nodes.filter(node => node.orchestrator_state?.status === 'running') ?? []
+  const queuedNodes = liveSnapshot?.graph.nodes.filter(node => node.orchestrator_state?.status === 'queued') ?? []
+  const hasScheduledWork = executingNodes.length + queuedNodes.length > 0
+  const cancelTarget = confirmationState?.kind === 'cancel-execution'
+    ? [...executingNodes, ...queuedNodes].find(node => node.id === confirmationState.nodeId && node.orchestrator_state?.run_id === confirmationState.runId)
+    : null
+  const removingFromQueue = cancelTarget?.orchestrator_state?.status === 'queued'
   const serverNowMs = serverClock.serverNowMs
   const clientNowAnchorMs = serverClock.clientAnchorMs
 
@@ -4708,11 +4710,11 @@ function App() {
             <button className="topbar-control" onClick={() => void handleUndo()} disabled={!graphHistoryPast.length} aria-label="Undo" title="Undo"><Undo /></button>
             <button className="topbar-control" onClick={() => void handleRedo()} disabled={!graphHistoryFuture.length} aria-label="Redo" title="Redo"><Redo /></button>
             <button className="topbar-control" onClick={() => setShowProjectInfo(true)} disabled={!projectId} aria-label="Project info" title="Project info"><Info /></button>
-            {activeRun ? (
-              <button className="topbar-control stop-action" onClick={handleCancelRun} aria-label="Stop run" title="Stop run"><Stop /></button>
-            ) : (
-              <button className="topbar-control play-action" onClick={handleRunAll} disabled={!projectId} aria-label="Run pipeline" title="Run pipeline"><Play /></button>
-            )}
+            <div className="pipeline-controls">
+              <button className={`topbar-control ${hasScheduledWork ? 'active-pipeline' : 'play-action'}`} onClick={handleRunAll} disabled={!projectId} aria-label="Run pipeline" title="Run pipeline"><Play /></button>
+              {hasScheduledWork && <ExecutionQueue running={executingNodes} queued={queuedNodes} clockOffsetMs={serverNowMs - clientNowAnchorMs}
+                onHover={setHoveredNoticeNodeId} onCenter={centerOnNode} onCancel={requestCancelExecution} />}
+            </div>
           </div>
         </div>
       </div>
@@ -4775,9 +4777,6 @@ function App() {
               serverNowClientAnchorMs={clientNowAnchorMs}
               selectedNodeIds={selectedNodeIds}
               selectedEdgeIds={selectedEdgeIds}
-              activeRunNodeId={runningNodeId}
-              queuedRunNodeIds={queuedNodeIds}
-              completedRunNodeIds={completedNodeIds}
               onConnect={handleConnect}
               onEdgesChange={handleEdgeChanges}
                 onSelectionChange={(nodeIds, edgeIds, options) => {
@@ -4827,6 +4826,7 @@ function App() {
               }}
               onKillEditor={(nodeId) => void handleKillEditor(nodeId)}
               onRunNode={handleRunNode}
+              onCancelExecution={requestCancelExecution}
                onOpenArtifacts={(nodeId) => {
                  setArtifactNodeId(nodeId)
                  setArtifactExplorerOpen(true)
@@ -4902,9 +4902,9 @@ function App() {
                 nodeIdEditDisabledReason={inspectedNode.kind === 'notebook'
                   ? activeEditorNodeIds.includes(inspectedNode.id)
                     ? 'Close the open editor before changing this notebook ID.'
-                    : inspectedNode.orchestrator_state?.status === 'running' || runningNodeId === inspectedNode.id
+                    : inspectedNode.orchestrator_state?.status === 'running'
                       ? 'Wait for this running notebook to finish before changing its ID.'
-                    : queuedNodeIds.includes(inspectedNode.id)
+                    : inspectedNode.orchestrator_state?.status === 'queued'
                       ? 'Wait for this queued notebook to start or finish before changing its ID.'
                       : null
                   : null}
@@ -5305,6 +5305,21 @@ function App() {
         />
       ) : null}
 
+      {cancelTarget && confirmationState?.kind === 'cancel-execution' && (
+        <ConfirmDialog
+          title={removingFromQueue ? `Remove ${cancelTarget.title} from the queue?` : `Stop ${cancelTarget.title}?`}
+          message="This cancels the notebook for every run sharing this execution."
+          confirmLabel={removingFromQueue ? 'Remove' : 'Stop'}
+          cancelLabel="Keep execution"
+          confirmTone="danger"
+          onClose={() => setConfirmationState(null)}
+          onConfirm={() => {
+            setConfirmationState(null)
+            void handleCancelNodeRun(confirmationState.runId, confirmationState.nodeId)
+          }}
+        />
+      )}
+
       {confirmationState?.kind === 'run-all' ? (
         <ConfirmDialog
           title="Run all notebooks"
@@ -5437,7 +5452,7 @@ function App() {
       <NoticeOverlay
         notices={overlayNotices}
         onDismiss={(notice) => void handleDismissNotice(notice)}
-        onFocusNotice={handleFocusNotice}
+        onFocusNotice={notice => { if (notice.node_id) centerOnNode(notice.node_id) }}
         onHoverNoticeNode={setHoveredNoticeNodeId}
         onOpenEditor={(notice) => void handleOpenEditorNotice(notice)}
         onKillEditor={(notice) => void handleKillEditorNotice(notice)}

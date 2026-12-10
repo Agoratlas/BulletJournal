@@ -99,6 +99,8 @@ class RuntimeContext:
     interactive_contract_key: tuple[float | None, str] | None = None
     interactive_contract_error: KeyError | None = None
     defer_publication: bool = False
+    expected_incarnation_id: str | None = None
+    expected_generation: int | None = None
     publication_id: str | None = field(init=False, default=None)
     publication_incarnation_id: str | None = field(init=False, default=None)
     publication_generation: int | None = field(init=False, default=None)
@@ -382,14 +384,14 @@ class RuntimeContext:
     def commit_publication(self, *, execution_head: dict[str, Any] | None = None) -> bool:
         if self.publication_id is None:
             return True
-        graph = GraphStore(self.paths).read()
-        current_node = next((node for node in graph.nodes if node.id == self.node_id), None)
-        current_source_hash = self.source_hash
-        notebook_path = self.paths.notebook_path(self.node_id)
-        if notebook_path.exists():
-            current_source_hash = compute_source_hash(notebook_path)
-        downstream = _downstream_node_ids(graph, self.node_id)
         with ProjectLock(self.paths.project_lock_path).exclusive():
+            graph = GraphStore(self.paths).read()
+            current_node = next((node for node in graph.nodes if node.id == self.node_id), None)
+            current_source_hash = self.source_hash
+            notebook_path = self.paths.notebook_path(self.node_id)
+            if notebook_path.exists():
+                current_source_hash = compute_source_hash(notebook_path)
+            downstream = _downstream_node_ids(graph, self.node_id)
             committed = self.db.commit_publication(
                 self.publication_id,
                 current_source_hash=current_source_hash if current_node is not None else '',
@@ -420,6 +422,8 @@ class RuntimeContext:
             self._clear_publication()
         incarnation = self.db.live_incarnation(self.node_id)
         if incarnation is None:
+            if self.expected_incarnation_id is not None:
+                raise RuntimeError(f'Notebook `{self.node_id}` was removed during execution.')
             return False
         graph_version = int(GraphStore(self.paths).read().meta.get('graph_version', 0))
         publication = self.db.begin_publication(
@@ -427,6 +431,8 @@ class RuntimeContext:
             node_id=self.node_id,
             source_hash=self.source_hash,
             graph_version=graph_version,
+            expected_incarnation_id=self.expected_incarnation_id,
+            expected_generation=self.expected_generation,
         )
         self.publication_id = str(publication['publication_id'])
         self.publication_incarnation_id = str(publication['incarnation_id'])

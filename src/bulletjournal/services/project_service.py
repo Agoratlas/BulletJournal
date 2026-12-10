@@ -7,8 +7,9 @@ import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Lock, RLock, Thread
 from typing import Any
 
 from bulletjournal.domain.enums import ArtifactRole, ArtifactState, NodeKind, ValidationSeverity
@@ -77,6 +78,17 @@ class OpenProject:
     object_store: ObjectStore
 
 
+def synchronized_with_execution(method):
+    """Keep dispatch and completion from observing a partially applied project edit."""
+
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.project_service.execution_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
 class ProjectService:
     def __init__(self, event_service, template_service) -> None:
         self.event_service = event_service
@@ -85,6 +97,7 @@ class ProjectService:
         self.checkpoint_service = None
         self.project: OpenProject | None = None
         self.run_service = None
+        self.execution_lock = RLock()
         self.watcher = NotebookWatcher(self)
         self._automatic_checkpoint_suspensions = 0
         self._gc_task_lock = Lock()
@@ -1135,6 +1148,8 @@ class ProjectService:
         from bulletjournal.services.notebook_service import NotebookService  # local import to avoid cycle
 
         NotebookService(self).reparse_notebook(node_id)
+        if self.run_service is not None:
+            self.run_service.recheck_queue()
 
     def stop(self) -> None:
         self.watcher.stop()

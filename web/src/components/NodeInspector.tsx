@@ -135,7 +135,9 @@ export function NodeInspector({
   const [draftNodeId, setDraftNodeId] = useState(node.id)
   const [nodeIdTouched, setNodeIdTouched] = useState(false)
   const [renameBusy, setRenameBusy] = useState(false)
-  const isExecutionRunning = node.execution_meta?.status === 'running'
+  const state = node.orchestrator_state
+  const showExecution = state?.status !== 'queued' && (state?.status !== 'running' || state.run_id === node.execution_meta?.run_id)
+  const isExecutionRunning = showExecution && node.execution_meta?.status === 'running'
   const resolvedNodeId = useMemo(() => normalizeNodeId(draftNodeId), [draftNodeId])
   const titleError = !draftTitle.trim()
   const duplicateId = resolvedNodeId !== node.id && existingNodeIds.includes(resolvedNodeId)
@@ -277,7 +279,7 @@ export function NodeInspector({
         ) : null}
       </div>
 
-      {node.execution_meta ? (
+      {showExecution && node.execution_meta ? (
         <div className="inspector-block">
           <h3>Execution</h3>
           <div className={`execution-timeline status-${node.execution_meta.status}`}>
@@ -295,7 +297,7 @@ export function NodeInspector({
         </div>
       ) : null}
 
-      {displayedCurrentCell ? (
+      {showExecution && displayedCurrentCell ? (
         <div className="inspector-block">
           <h3>Current cell</h3>
           <div className="inspector-subblock">

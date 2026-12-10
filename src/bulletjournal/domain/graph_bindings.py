@@ -81,6 +81,26 @@ def resolve_output_binding(graph: GraphData, *, source_node: str, source_port: s
         current_port = passthrough.source_port
 
 
+def input_consumers(graph: GraphData, node_id: str, port: str) -> set[str]:
+    """Find the direct consumers of an input change, following only its organizer lane."""
+    organizers = {node.id for node in graph.nodes if node.kind == NodeKind.ORGANIZER}
+    consumers = set()
+    pending = [(node_id, port)]
+    seen = set()
+    while pending:
+        node, lane = pending.pop()
+        if node not in organizers:
+            consumers.add(node)
+        elif (node, lane) not in seen:
+            seen.add((node, lane))
+            pending.extend(
+                (edge.target_node, edge.target_port)
+                for edge in graph.edges
+                if edge.source_node == node and edge.source_port == lane
+            )
+    return consumers
+
+
 def dependency_closure(graph: GraphData, node_id: str, *, upstream: bool) -> set[str]:
     """Traverse dependencies without crossing organizer passthrough lanes."""
     node_by_id = {node.id: node for node in graph.nodes}

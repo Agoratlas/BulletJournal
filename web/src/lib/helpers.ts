@@ -252,53 +252,6 @@ export function globalArtifactCounts(snapshot: ProjectSnapshot) {
   }
 }
 
-export function currentRun(snapshot: ProjectSnapshot) {
-  const inflight = snapshot.runs.filter(
-    (run) => (run.status === 'queued' || run.status === 'running') && run.mode !== 'edit_run',
-  )
-  if (!inflight.length) {
-    return null
-  }
-  return inflight.sort((left, right) => {
-    const leftTime = new Date(left.started_at ?? left.ended_at ?? 0).getTime()
-    const rightTime = new Date(right.started_at ?? right.ended_at ?? 0).getTime()
-    return rightTime - leftTime
-  })[0]
-}
-
-export function runNodeSequence(run: ProjectSnapshot['runs'][number] | null | undefined): string[] {
-  if (!run || typeof run.target_json !== 'object' || run.target_json === null) {
-    return []
-  }
-  const sequence: string[] = []
-  const target = run.target_json as Record<string, unknown>
-  const plan = Array.isArray(target.plan) ? target.plan : null
-  const nodeIds = Array.isArray(target.node_ids) ? target.node_ids : null
-  const directNodeId = typeof target.node_id === 'string' ? target.node_id : null
-
-  if (plan) {
-    sequence.push(...plan.filter((value): value is string => typeof value === 'string'))
-  }
-  if (!sequence.length && nodeIds) {
-    sequence.push(...nodeIds.filter((value): value is string => typeof value === 'string'))
-  }
-  if (!sequence.length && directNodeId) {
-    sequence.push(directNodeId)
-  }
-  return Array.from(new Set(sequence))
-}
-
-export function activeRunNodeId(snapshot: ProjectSnapshot, run: ProjectSnapshot['runs'][number] | null | undefined): string | null {
-  const activeNode = snapshot.graph.nodes.find((node) => node.orchestrator_state?.status === 'running')
-  return activeNode?.id ?? null
-}
-
-export function queuedRunNodeIds(snapshot: ProjectSnapshot, run: ProjectSnapshot['runs'][number] | null | undefined): string[] {
-  return snapshot.graph.nodes
-    .filter((node) => node.orchestrator_state?.status === 'queued')
-    .map((node) => node.id)
-}
-
 export function templateByRef(snapshot: ProjectSnapshot, ref: string | null | undefined): TemplateRecord | null {
   if (!ref) {
     return null

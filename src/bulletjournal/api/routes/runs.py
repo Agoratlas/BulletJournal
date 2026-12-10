@@ -41,6 +41,11 @@ def cancel_run(run_id: str, request: Request):
     return container.run_service.cancel_run(run_id)
 
 
+@router.post('/runs/{run_id}/nodes/{node_id}/cancel')
+def cancel_node(run_id: str, node_id: str, request: Request):
+    return request.app.state.container.run_service.cancel_node(node_id, run_id)
+
+
 @router.get('/sessions')
 def list_sessions(request: Request):
     container = request.app.state.container

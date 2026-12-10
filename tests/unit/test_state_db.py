@@ -1052,6 +1052,21 @@ def test_state_db_persists_execution_logs(tmp_path) -> None:
     assert records['node_a']['error'] == 'Traceback: boom'
 
 
+def test_cancelled_execution_retains_last_successful_duration(tmp_path) -> None:
+    db = StateDB(tmp_path / 'state.db')
+    for run_id, status, duration in [
+        ('first', 'succeeded', 12.5),
+        ('second', 'running', None),
+        ('second', 'cancelled', 1.0),
+    ]:
+        db.upsert_orchestrator_execution_meta(
+            node_id='sample', run_id=run_id, status=status, started_at='2026-03-26T00:00:00Z', duration_seconds=duration
+        )
+    record = db.list_orchestrator_execution_meta()['sample']
+    assert record['duration_seconds'] == 1.0
+    assert record['last_successful_duration_seconds'] == 12.5
+
+
 def test_state_db_truncates_execution_log_previews(tmp_path) -> None:
     paths = init_project_root(tmp_path / 'project')
     db = StateDB(paths.state_db_path)

@@ -15,7 +15,9 @@ BulletJournal serves one project per process. Runtime routes are single-project 
 - `GET /nodes/{node_id}`
 - `POST /nodes/{node_id}/run`
 - `POST /runs/run-all`
+- `POST /runs/run-selection`
 - `POST /runs/{run_id}/cancel`
+- `POST /runs/{run_id}/nodes/{node_id}/cancel`
 - `GET /artifacts`
 - `GET /artifacts/{node_id}/{artifact_name}`
 - `GET /assets/{node_id}/{asset_name}/content?asset_version_id={version}`
@@ -27,6 +29,12 @@ BulletJournal serves one project per process. Runtime routes are single-project 
 - `GET /events`
 - `GET /controller/status`
 - `POST /controller/mark-environment-changed`
+
+Each accepted execution request returns its own `run_id` (status `queued` or `running`).
+Overlapping requests share in-flight notebook executions. Cancelling a request preserves
+work still needed by another request. To stop a particular worker or remove a queued
+notebook for all requests, use the node cancellation endpoint with the `run_id` from that
+node's snapshot `orchestrator_state`. An obsolete ID returns `not_running`.
 
 The asset content endpoint streams the original file of an image asset belonging
 to the specified current asset version. For a collection, add

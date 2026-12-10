@@ -13,6 +13,7 @@ from bulletjournal.domain.models import Edge, GraphData, LayoutEntry, Node, Temp
 from bulletjournal.observability.timing import measure
 from bulletjournal.storage.atomic_write import atomic_write_text
 from bulletjournal.storage.project_fs import ProjectPaths
+from bulletjournal.storage.project_lock import ProjectLock
 from bulletjournal.utils import json_dumps, utc_now_iso
 
 
@@ -20,9 +21,10 @@ class GraphStore:
     def __init__(self, paths: ProjectPaths):
         self.paths = paths
         self._lock = threading.RLock()
+        self._project_lock = ProjectLock(paths.project_lock_path)
 
     def read(self) -> GraphData:
-        with measure('disk'), self._lock:
+        with measure('disk'), self._project_lock.shared(), self._lock:
             meta = self._read_dict(self.paths.graph_dir / 'meta.json')
             nodes = [self._node_from_dict(item) for item in self._read_list(self.paths.graph_dir / 'nodes.json')]
             edges = [Edge(**item) for item in self._read_list(self.paths.graph_dir / 'edges.json')]
@@ -40,7 +42,7 @@ class GraphStore:
         return self.write(graph, increment_version=False)
 
     def write(self, graph: GraphData, *, increment_version: bool = True) -> GraphData:
-        with measure('disk'), self._lock:
+        with measure('disk'), self._project_lock.exclusive(), self._lock:
             meta = dict(graph.meta)
             if increment_version:
                 meta['graph_version'] = int(meta.get('graph_version', 0)) + 1

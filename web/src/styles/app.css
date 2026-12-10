@@ -224,35 +224,45 @@ button.topbar-control.play-action:hover {
   background: linear-gradient(135deg, #40c767, #29a450);
 }
 
-button.topbar-control.stop-action {
-  position: relative;
-  overflow: visible;
+:root button.stop-action {
   background: linear-gradient(135deg, #f05252, #dc2626);
   color: white;
-  box-shadow: 0 12px 28px rgba(220, 38, 38, 0.28);
 }
 
-button.topbar-control.stop-action:hover {
+:root button.stop-action:hover {
   background: linear-gradient(135deg, #fb6464, #e23434);
 }
 
-:root[data-theme='dark'] button.topbar-control.stop-action {
-  background: linear-gradient(135deg, #f05252, #dc2626);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+:root button.queued-action,
+:root[data-theme] button.active-pipeline {
+  background: linear-gradient(135deg, #4f8ef7, #2563eb);
+  color: white;
 }
 
-:root[data-theme='dark'] button.topbar-control.stop-action:hover:not(:disabled) {
-  background: linear-gradient(135deg, #fb6464, #e23434);
+:root button.queued-action:hover,
+:root[data-theme] button.active-pipeline:hover:not(:disabled) {
+  background: linear-gradient(135deg, #6ba4ff, #3574f0);
 }
 
-button.topbar-control.stop-action::after {
+.stop-action, .active-pipeline {
+  position: relative;
+  --spin-color: #f87171;
+}
+
+.active-pipeline {
+  --spin-color: #60a5fa;
+  z-index: 1;
+}
+
+.stop-action::after, .active-pipeline::after {
   content: '';
   position: absolute;
   inset: -4px;
   border: 2px solid transparent;
-  border-top-color: rgba(248, 113, 113, 0.98);
-  border-right-color: rgba(248, 113, 113, 0.48);
+  border-top-color: var(--spin-color);
+  border-right-color: color-mix(in srgb, var(--spin-color) 48%, transparent);
   border-radius: 50%;
+  pointer-events: none;
   animation: active-run-spin 900ms linear infinite;
 }
 
@@ -503,6 +513,7 @@ label span,
 }
 
 .sidebar.right > .panel,
+.panel.queue-panel,
 .sidebar.left:not(.collapsed) .template-sidebar {
   background: rgba(255, 250, 242, 0.38);
   backdrop-filter: blur(16px);
@@ -510,6 +521,7 @@ label span,
 }
 
 :root[data-theme='dark'] .sidebar.right > .panel,
+:root[data-theme='dark'] .panel.queue-panel,
 :root[data-theme='dark'] .sidebar.left:not(.collapsed) .template-sidebar {
   background: rgba(26, 25, 23, 0.38);
 }
@@ -540,6 +552,82 @@ label span,
   align-items: center;
   justify-content: flex-end;
 }
+
+.pipeline-controls {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.execution-queue { animation: queue-counter-enter 180ms ease-out; }
+
+.queue-counter {
+  width: auto;
+  margin-left: -24px;
+  padding: 0 16px 0 34px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  border-radius: 0 999px 999px 0;
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.queue-counter span:first-child { font-weight: 700; }
+
+@keyframes queue-counter-enter {
+  from { opacity: 0; max-width: 0; }
+  to { opacity: 1; max-width: 8em; }
+}
+
+.queue-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(310px, 90vw);
+  max-height: 55vh;
+  overflow: auto;
+  padding: 12px;
+}
+
+.queue-panel ul { margin: 0; padding: 0; list-style: none; }
+
+.queue-panel ul + ul {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.queue-panel li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px;
+  border-radius: 12px;
+}
+
+.queue-panel li:is(:hover, :focus-within) { background: color-mix(in srgb, var(--run) 10%, transparent); }
+
+button.queue-notebook {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+
+.queue-notebook strong { font-size: 0.9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-notebook::after { content: ''; position: absolute; inset: 0; }
+.queue-panel .round-node-action { position: relative; width: 26px; height: 26px; min-height: 26px; }
+.queue-panel .round-node-action svg { width: 14px; height: 14px; }
 
 .topbar-status-summaries {
   display: grid;
@@ -1515,10 +1603,6 @@ label span,
 .rf-node.state-pending,
 .rf-node.state-idle { --rf-node-border-color: rgba(152, 162, 163, 0.44); }
 .rf-node.state-error { --rf-node-border-color: rgba(197, 48, 48, 0.58); }
-.rf-node.state-queued,
-.rf-node.execution-queued {
-  --rf-node-border-color: color-mix(in srgb, var(--run) 62%, white 20%);
-}
 .rf-node.has-validation-error {
   box-shadow: 0 0 0 1px rgba(197, 48, 48, 0.16), 0 20px 52px rgba(197, 48, 48, 0.12);
 }
@@ -1527,9 +1611,27 @@ label span,
   animation: pulse-border 1.5s ease-in-out infinite;
 }
 
+.rf-node.state-queued,
+.rf-node.execution-queued,
 .rf-node.execution-active {
   --rf-node-border-color: rgba(37, 99, 235, 0.78);
   animation: pulse-border 1.5s ease-in-out infinite;
+}
+
+.rf-node.execution-active > .rf-node-header {
+  border-radius: var(--rf-node-radius) var(--rf-node-radius) 0 0;
+  background: #245cbd;
+  color: white;
+  --muted: #e5efff;
+}
+
+.rf-node.execution-active .rf-node-header :is(.rf-badge, .rf-node-freeze-pill, .rf-node-issue-pill) {
+  background: var(--bg-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .execution-queue, .active-pipeline::after, .stop-action::after, .rf-node-progress-current::after,
+  .rf-node.execution-active, .rf-node.execution-queued, .rf-node .rf-node-timer.running { animation: none; }
 }
 
 .rf-node.execution-complete {
@@ -1843,17 +1945,31 @@ label span,
   border: 1px solid transparent;
 }
 
-.rf-node-timer.running {
-  color: var(--run);
-  border-color: rgba(37, 99, 235, 0.28);
-  background: rgba(37, 99, 235, 0.08);
-  animation: pulse-border 1.5s ease-in-out infinite;
+.running-progress {
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.running-progress .elapsed {
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .rf-node-timer.complete {
   color: var(--good);
   border-color: rgba(47, 133, 90, 0.24);
   background: rgba(47, 133, 90, 0.08);
+}
+
+.rf-node-timer.running {
+  color: var(--run);
+  border-color: rgba(37, 99, 235, 0.28);
+  background: color-mix(in srgb, var(--run) 8%, var(--bg-strong));
+  animation: pulse-border 1.5s ease-in-out infinite;
 }
 
 .inspector-subblock {
@@ -2735,14 +2851,6 @@ label span,
 
 .round-node-action.play.is-ready:hover {
   background: linear-gradient(135deg, #40c767, #29a450);
-}
-
-.round-node-action.play.is-running {
-  background: linear-gradient(135deg, #4f8ef7, #2563eb);
-}
-
-.round-node-action.play.is-running:hover {
-  background: linear-gradient(135deg, #6ba4ff, #3574f0);
 }
 
 .round-node-action.editor {

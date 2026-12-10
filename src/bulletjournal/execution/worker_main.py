@@ -226,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
             outputs=outputs,
             asset_declarations=asset_declarations,
             defer_publication=False,
+            expected_incarnation_id=manifest.incarnation_id,
+            expected_generation=manifest.generation,
         )
         progress_path = Path(manifest.progress_path) if manifest.progress_path else None
         if progress_path is not None:

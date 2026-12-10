@@ -56,6 +56,7 @@ def stale_or_pending_nodes(
     *,
     include_constants: bool = False,
     notebook_execution_heads: list[dict[str, object]] | None = None,
+    scheduled_nodes: set[str] | None = None,
 ) -> list[str]:
     states_by_node: dict[str, set[str]] = defaultdict(set)
     for head in artifact_heads:
@@ -70,7 +71,11 @@ def stale_or_pending_nodes(
         if node.kind == NodeKind.CONSTANT and not include_constants:
             continue
         states = states_by_node.get(node_id, set())
-        if ArtifactState.PENDING.value in states or ArtifactState.STALE.value in states:
+        if (
+            (scheduled_nodes and node_id in scheduled_nodes)
+            or ArtifactState.PENDING.value in states
+            or ArtifactState.STALE.value in states
+        ):
             selected.append(node_id)
     return selected
 

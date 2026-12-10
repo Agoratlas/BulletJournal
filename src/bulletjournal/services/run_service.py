@@ -4,15 +4,15 @@ import json
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event
 from typing import Any, cast
 
-from bulletjournal.config import ServerConfig, normalize_base_path
+from bulletjournal.config import ServerConfig, max_parallel_notebooks_from_env, normalize_base_path
 from bulletjournal.domain.enums import ArtifactState, LineageMode, NodeKind, RunMode, RunStatus, ValidationSeverity
 from bulletjournal.domain.errors import InvalidRequestError, NotFoundError, RunConflictError
-from bulletjournal.domain.graph_bindings import resolve_input_binding
+from bulletjournal.domain.graph_bindings import dependency_closure, resolve_input_binding
 from bulletjournal.domain.models import GraphData
 from bulletjournal.execution.manifests import RunManifest
 from bulletjournal.execution.planner import (
@@ -25,31 +25,38 @@ from bulletjournal.execution.planner import (
 from bulletjournal.execution.runner import WorkerRunner
 from bulletjournal.execution.sessions import SessionManager
 from bulletjournal.parser.source_hash import compute_source_hash
-from bulletjournal.parser.validation import build_issue_id
 from bulletjournal.services.notebook_freshness import lineage_metadata_for_notebook, notebook_uses_execution_head
+from bulletjournal.services.project_service import synchronized_with_execution
+from bulletjournal.storage.project_lock import ProjectLock
 from bulletjournal.utils import utc_now_iso
 
 
 @dataclass(slots=True)
-class ActiveRun:
-    run_id: str
-    cancel_event: Event
-    node_ids: list[str]
-    current_node: str | None = None
-    current_node_started_at: str | None = None
-    current_node_started_monotonic: float | None = None
-    process: object | None = None
-    cancel_reason: str | None = None
-
-
-@dataclass(slots=True)
-class OrchestratorNodeState:
+class NotebookExecution:
     node_id: str
     incarnation_id: str
     run_id: str
-    status: str
+    allow_stale: bool
+    step: int
+    total_steps: int
+    status: str = 'queued'
+    wait_reason: str | None = None
+    cancel_event: Event = field(default_factory=Event)
+    cancel_reason: str | None = None
+    thread: threading.Thread | None = None
+    generation: int | None = None
+    started_monotonic: float | None = None
     started_at: str | None = None
     completed_at: str | None = None
+    failure: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class ManagedRequest:
+    jobs: dict[str, NotebookExecution]
+    mode: RunMode
+    cancelled: bool = False
+    status: RunStatus = RunStatus.QUEUED
 
 
 def _format_markdown_code(value: str) -> str:
@@ -63,7 +70,7 @@ def _describe_node_label(title: str, node_id: str) -> str:
     return f'{_format_markdown_code(title)} ({_format_markdown_code(node_id)})'
 
 
-RUNTIME_NOTICE_CODES = ['run_failed', 'run_warning']
+RUNTIME_NOTICE_CODES = ['run_failed', 'run_warning', 'run_skipped', 'run_interrupted_by_graph_edit']
 
 
 class RunService:
@@ -72,9 +79,10 @@ class RunService:
         self.worker_runner = WorkerRunner()
         self.session_manager = SessionManager()
         self.server_config: ServerConfig | None = None
-        self._lock = Lock()
-        self._active_run: ActiveRun | None = None
-        self._orchestrator_node_states: dict[str, OrchestratorNodeState] = {}
+        self._lock = project_service.execution_lock
+        self.max_parallel_notebooks = max_parallel_notebooks_from_env()
+        self._jobs: dict[str, NotebookExecution] = {}
+        self._requests: dict[str, ManagedRequest] = {}
         self._editor_session_output_snapshots: dict[
             str,
             dict[str, dict[str, tuple[int | None, str]]],
@@ -83,8 +91,9 @@ class RunService:
 
     def has_active_run(self) -> bool:
         with self._lock:
-            return self._active_run is not None
+            return bool(self._jobs)
 
+    @synchronized_with_execution
     def start_node_run(
         self,
         node_id: str,
@@ -99,6 +108,8 @@ class RunService:
         if node.kind in {NodeKind.CONSTANT, NodeKind.ORGANIZER, NodeKind.AREA, NodeKind.DASHBOARD}:
             return {'status': 'noop', 'node_id': node_id}
         if run_mode == RunMode.EDIT_RUN:
+            if node_id in self._jobs:
+                raise RunConflictError(f'Notebook `{node_id}` is queued or running.')
             return self._start_edit_session(node_id)
         plan = self._effective_run_plan(self._plan_for_scope(node_id, scope=scope))
         pending = self._preflight_plan(plan)
@@ -132,25 +143,39 @@ class RunService:
             plan=plan,
             mode=run_mode,
             target_json={'node_id': node_id, 'plan': plan, 'scope': scope},
+            allow_stale=action == 'use_stale',
         )
 
     def cancel_run(self, run_id: str) -> dict[str, Any]:
         with self._lock:
-            if self._active_run is None or self._active_run.run_id != run_id:
+            request = self._requests.get(run_id)
+            if request is None:
                 return {'run_id': run_id, 'status': 'not_running'}
-            self._active_run.cancel_reason = 'manual'
-            self._active_run.cancel_event.set()
+            request.cancelled = True
+            self._dispatch()
         return {'run_id': run_id, 'status': 'cancelling'}
 
-    def get_run(self, run_id: str) -> dict[str, Any]:
-        record = self.project_service.require_project().state_db.get_run_record(run_id)
-        if record is None:
-            raise NotFoundError(f'Unknown run `{run_id}`.')
+    def cancel_node(self, node_id: str, run_id: str) -> dict[str, Any]:
         with self._lock:
-            active = self._active_run
-            if active is not None and active.run_id == run_id:
-                record['status'] = 'running'
-                record['current_node'] = active.current_node
+            job = self._jobs.get(node_id)
+            if job is None or job.run_id != run_id:
+                return {'node_id': node_id, 'status': 'not_running'}
+            self._cancel_job(job, 'manual')
+            self._dispatch()
+            return {'node_id': node_id, 'status': 'cancelling'}
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        with self._lock:
+            record = self.project_service.require_project().state_db.get_run_record(run_id)
+            if record is None:
+                raise NotFoundError(f'Unknown run `{run_id}`.')
+            request = self._requests.get(run_id)
+            if request is not None:
+                running = [job.node_id for job in request.jobs.values() if job.status == 'running']
+                record['current_nodes'] = running
+                record['current_node'] = next(iter(running), None)
+                if request.cancelled:
+                    record['status'] = 'cancelling'
         return record
 
     def wait_for_run(self, run_id: str, *, timeout_seconds: float) -> dict[str, Any]:
@@ -159,12 +184,13 @@ class RunService:
         deadline = time.monotonic() + timeout_seconds
         while True:
             run = self.get_run(run_id)
-            if run.get('status') not in {'running', 'cancelling'}:
+            if run.get('status') not in {'queued', 'running', 'cancelling'}:
                 return {'run': run, 'completed': True, 'timed_out': False}
             if time.monotonic() >= deadline:
                 return {'run': run, 'completed': False, 'timed_out': True}
             time.sleep(min(0.25, deadline - time.monotonic()))
 
+    @synchronized_with_execution
     def start_selection_run(self, node_ids: list[str], *, action: str | None = None) -> dict[str, Any]:
         self.project_service.require_project()
         plan = self._effective_run_plan(self._plan_for_selection(node_ids))
@@ -199,25 +225,25 @@ class RunService:
             plan=plan,
             mode=RunMode.RUN_STALE,
             target_json={'scope': 'selection', 'node_ids': node_ids, 'plan': plan},
+            allow_stale=action == 'use_stale',
         )
 
     def interrupt_active_run_if_nodes_affected(
         self, changed_node_ids: list[str], graph: GraphData
     ) -> dict[str, Any] | None:
         with self._lock:
-            active = self._active_run
-            if active is None:
+            if not self._jobs:
                 return None
-            affected_nodes = _affected_plan_nodes(active, changed_node_ids, graph)
-            if not affected_nodes:
+            affected = set(changed_node_ids)
+            for node_id in changed_node_ids:
+                affected.update(dependency_closure(graph, node_id, upstream=False))
+            jobs = [job for node, job in self._jobs.items() if node in affected]
+            if not jobs:
                 return None
-            active.cancel_reason = 'graph_edit'
-            active.cancel_event.set()
-        return {
-            'run_id': active.run_id,
-            'node_id': active.current_node,
-            'node_ids': affected_nodes,
-        }
+            for job in jobs:
+                if job.status == 'running':
+                    self._cancel_job(job, 'graph_edit')
+            return {'run_id': jobs[0].run_id, 'node_id': jobs[0].node_id, 'node_ids': [job.node_id for job in jobs]}
 
     def preflight(self, node_id: str) -> dict[str, Any]:
         node = self.project_service.get_node(node_id)
@@ -265,7 +291,7 @@ class RunService:
     def _preflight_plan(self, plan: list[str]) -> dict[str, Any]:
         blocked_nodes: list[dict[str, Any]] = []
         upstream_nodes: set[str] = set()
-        satisfied_inputs_from: set[str] = set()
+        satisfied_inputs_from = set(self._jobs)
         for node_id in plan:
             blocked_inputs = self._blocked_inputs_for_node(node_id, satisfied_inputs_from=satisfied_inputs_from)
             if blocked_inputs:
@@ -281,9 +307,9 @@ class RunService:
 
     def _effective_run_plan(self, plan: list[str]) -> list[str]:
         effective: list[str] = []
-        scheduled: set[str] = set()
+        scheduled = set(self._jobs)
         for node_id in plan:
-            if self._node_requires_run(node_id, scheduled):
+            if node_id in scheduled or self._node_requires_run(node_id, scheduled):
                 effective.append(node_id)
                 scheduled.add(node_id)
         return effective
@@ -352,6 +378,7 @@ class RunService:
                 unresolved.append({**blocked_node, 'blocked_inputs': remaining})
         return unresolved
 
+    @synchronized_with_execution
     def run_all_stale(self) -> dict[str, Any]:
         graph = self.project_service.graph()
         state_db = self.project_service.require_project().state_db
@@ -359,6 +386,7 @@ class RunService:
             graph,
             [*state_db.list_artifact_heads(), *state_db.list_asset_heads()],
             notebook_execution_heads=state_db.list_notebook_execution_heads(),
+            scheduled_nodes=set(self._jobs),
         )
         if not nodes:
             return {'status': 'noop', 'node_ids': []}
@@ -383,6 +411,7 @@ class RunService:
             plan=nodes,
             mode=RunMode.RUN_STALE,
             target_json={'scope': 'project', 'node_ids': nodes},
+            allow_stale=False,
         )
 
     def list_sessions(self) -> list[dict[str, Any]]:
@@ -416,11 +445,15 @@ class RunService:
         return result
 
     def stop(self) -> None:
-        if self._active_run is not None:
-            self._active_run.cancel_event.set()
         with self._lock:
-            self._orchestrator_node_states = {}
+            threads = [job.thread for job in self._jobs.values() if job.thread is not None]
+            for job in self._jobs.values():
+                self._cancel_job(job, 'shutdown')
+            if self._jobs:
+                self._dispatch()
             self._editor_session_output_snapshots = {}
+        for thread in threads:
+            thread.join()
         self.session_manager.stop_all()
         self._publish_stopped_session_events()
 
@@ -432,6 +465,9 @@ class RunService:
             self._editor_session_output_snapshots[node_id] = current_snapshot
         if previous_snapshot is None:
             return
+        if previous_snapshot['artifacts'] != current_snapshot['artifacts']:
+            if self.interrupt_active_run_if_nodes_affected([node_id], self.project_service.graph()):
+                self.recheck_queue()
         graph_version = int(self.project_service.graph().meta['graph_version'])
         project_id = project.metadata.project_id
 
@@ -486,6 +522,8 @@ class RunService:
     def orchestrator_state(self) -> dict[str, dict[str, Any]]:
         project = self.project_service.require_project()
         with self._lock:
+            states = {job.node_id: job for request in self._requests.values() for job in request.jobs.values()}
+            states.update(self._jobs)
             return {
                 node_id: {
                     'node_id': state.node_id,
@@ -493,12 +531,13 @@ class RunService:
                     'status': state.status,
                     'started_at': state.started_at,
                     'completed_at': state.completed_at,
+                    'wait_reason': state.wait_reason,
                 }
-                for node_id, state in self._orchestrator_node_states.items()
-                if project.state_db.live_incarnation_id(node_id) == state.incarnation_id
+                for node_id, state in states.items()
+                if (project.state_db.live_incarnation_id(node_id) or '') == state.incarnation_id
             }
 
-    def _run_single_node(self, run_id: str, node_id: str, active_run: ActiveRun) -> dict[str, Any]:
+    def _run_single_node(self, run_id: str, node_id: str, job: NotebookExecution) -> dict[str, Any]:
         project = self.project_service.require_project()
         node = self.project_service.get_node(node_id)
         if node.kind in {NodeKind.CONSTANT, NodeKind.ORGANIZER, NodeKind.AREA, NodeKind.DASHBOARD}:
@@ -532,44 +571,38 @@ class RunService:
             bindings=bindings,
             outputs=outputs,
             assets=self._asset_declarations_for_node(node_id),
+            incarnation_id=job.incarnation_id or None,
+            generation=job.generation,
         )
-        stdout_path, stderr_path = self._prepare_execution_log_files(run_id=run_id, node_id=node_id)
+        stdout_path, stderr_path = self._execution_log_paths(run_id=run_id, node_id=node_id)
         manifest.stdout_path = str(stdout_path)
         manifest.stderr_path = str(stderr_path)
 
-        def remember_process(process) -> None:
-            active_run.process = process
-
         def record_progress(progress_payload: dict[str, object]) -> None:
-            started_at = active_run.current_node_started_at or utc_now_iso()
+            started_at = job.started_at or utc_now_iso()
             total_cells = progress_payload.get('total_cells')
-            project.state_db.upsert_orchestrator_execution_meta(
-                node_id=node_id,
-                run_id=run_id,
-                status='running',
-                started_at=started_at,
-                current_cell=cast(dict[str, Any], progress_payload),
-                total_cells=int(total_cells) if isinstance(total_cells, int) else None,
-                stdout_path=str(stdout_path),
-                stderr_path=str(stderr_path),
-            )
-            self.project_service.event_service.publish(
-                'run.progress',
-                project_id=project.metadata.project_id,
-                graph_version=int(self.project_service.graph().meta['graph_version']),
-                payload={
-                    'run_id': run_id,
-                    'node_id': node_id,
-                    'started_at': started_at,
-                    'current_cell': progress_payload,
-                },
-            )
+            with self._lock:
+                if job.cancel_event.is_set():
+                    return
+                project.state_db.upsert_orchestrator_execution_meta(
+                    node_id=node_id,
+                    run_id=run_id,
+                    status='running',
+                    started_at=started_at,
+                    current_cell=cast(dict[str, Any], progress_payload),
+                    total_cells=int(total_cells) if isinstance(total_cells, int) else None,
+                    stdout_path=str(stdout_path),
+                    stderr_path=str(stderr_path),
+                )
+                self._publish_run_event(
+                    'run.progress', run_id=run_id, node_id=node_id, started_at=started_at, current_cell=progress_payload
+                )
 
         result = self.worker_runner.run(
             manifest,
             temp_dir=project.paths.worker_temp_dir,
-            cancel_event=active_run.cancel_event,
-            on_process_started=remember_process,
+            cancel_event=job.cancel_event,
+            on_process_started=None,
             on_progress=record_progress,
         )
         missing_logs = self._missing_execution_log_streams(stdout_path=stdout_path, stderr_path=stderr_path)
@@ -611,266 +644,285 @@ class RunService:
             )
         return result
 
-    def _execute_managed_run(self, *, plan: list[str], mode: RunMode, target_json: dict[str, Any]) -> dict[str, Any]:
-        launch = self._prepare_managed_run(plan=plan, mode=mode, target_json=target_json)
-        self._start_managed_run_thread(launch)
-        return {
-            'run_id': launch['run_id'],
-            'status': 'running',
-            'node_ids': list(plan),
-        }
-
-    def _prepare_managed_run(self, *, plan: list[str], mode: RunMode, target_json: dict[str, Any]) -> dict[str, Any]:
+    def _execute_managed_run(
+        self, *, plan: list[str], mode: RunMode, target_json: dict[str, Any], allow_stale: bool
+    ) -> dict[str, Any]:
         project = self.project_service.require_project()
-        graph_version = int(self.project_service.graph().meta['graph_version'])
-        started_at = utc_now_iso()
-        with self._lock:
-            if self._active_run is not None:
-                raise RunConflictError('Another run is already active for this project.')
-            run_id = str(uuid.uuid4())
-            active = ActiveRun(run_id=run_id, cancel_event=Event(), node_ids=list(plan))
-            self._active_run = active
-            self._orchestrator_node_states = {
-                node_id: OrchestratorNodeState(
-                    node_id=node_id,
-                    incarnation_id=project.state_db.live_incarnation_id(node_id) or '',
-                    run_id=run_id,
-                    status='queued',
+        graph = self.project_service.graph()
+        run_id = str(uuid.uuid4())
+        jobs = {}
+        for step, node_id in enumerate(plan, start=1):
+            if self.session_manager.get_by_node(node_id) is not None:
+                raise RunConflictError(f'Close the open editor for `{node_id}` before running it.')
+            job = self._jobs.get(node_id)
+            if job is None:
+                job = NotebookExecution(
+                    node_id, project.state_db.live_incarnation_id(node_id) or '', run_id, allow_stale, step, len(plan)
                 )
-                for node_id in plan
-            }
+            if job.cancel_event.is_set():
+                raise RunConflictError(
+                    f'Notebook `{node_id}` is stopping. Wait for it to finish before running it again.'
+                )
+            jobs[node_id] = job
+        shared = {node: job.run_id for node, job in jobs.items() if job.run_id != run_id}
+        if shared:
+            target_json['shared_executions'] = shared
         project.state_db.record_run(
             run_id,
             project.metadata.project_id,
             mode.value,
             target_json,
-            graph_version,
-            {'started_at': started_at},
+            int(graph.meta['graph_version']),
+            {'started_at': utc_now_iso()},
         )
+        request = ManagedRequest(jobs, mode)
+        self._requests[run_id] = request
+        self._jobs.update(jobs)
+        self._publish_run_event('run.queued', run_id=run_id, node_ids=plan, mode=mode.value)
+        self._dispatch()
+        return {'run_id': run_id, 'status': request.status.value, 'node_ids': list(plan)}
+
+    def _publish_run_event(self, event_type: str, **payload: Any) -> None:
         self.project_service.event_service.publish(
-            'run.queued',
-            project_id=project.metadata.project_id,
-            graph_version=graph_version,
-            payload={'run_id': run_id, 'node_ids': plan, 'mode': mode.value},
+            event_type,
+            project_id=self.project_service.require_project().metadata.project_id,
+            graph_version=int(self.project_service.graph().meta['graph_version']),
+            payload=payload,
         )
-        project.state_db.update_run_status(run_id, RunStatus.RUNNING)
-        self.project_service.event_service.publish(
-            'run.started',
-            project_id=project.metadata.project_id,
-            graph_version=graph_version,
-            payload={'run_id': run_id, 'node_ids': plan, 'mode': mode.value},
-        )
-        return {
-            'project': project,
-            'graph_version': graph_version,
-            'run_id': run_id,
-            'active': active,
-            'plan': list(plan),
-            'mode': mode,
+
+    def _cancel_job(self, job: NotebookExecution, reason: str) -> None:
+        if job.cancel_event.is_set():
+            return
+        if job.status == 'running' and job.incarnation_id:
+            # A terminating subprocess may still reach another push before it exits.
+            project = self.project_service.require_project()
+            with ProjectLock(project.paths.project_lock_path).exclusive():
+                project.state_db.advance_node_incarnation(job.incarnation_id)
+        job.cancel_reason = reason
+        job.cancel_event.set()
+        job.wait_reason = 'Stopping' if job.status == 'running' else None
+        self._publish_run_event('run.progress', run_id=job.run_id, node_id=job.node_id, status=job.status)
+
+    def recheck_queue(self) -> None:
+        with self._lock:
+            if self._jobs:
+                self._dispatch()
+
+    def _dispatch(self) -> None:
+        """Called under the project execution lock; only worker threads wait for subprocesses."""
+        graph = self.project_service.graph()
+        upstream_by_node = {
+            job.node_id: dependency_closure(graph, job.node_id, upstream=True) for job in self._jobs.values()
         }
+        self._release_unneeded_jobs(upstream_by_node)
+        running = {job.node_id for job in self._jobs.values() if job.status == 'running'}
+        db = self.project_service.require_project().state_db
+        for job in list(self._jobs.values()):
+            if job.status != 'queued':
+                continue
+            try:
+                incarnation = db.live_incarnation(job.node_id)
+                live_id = incarnation['incarnation_id'] if incarnation else ''
+                if job.cancel_event.is_set() or live_id != job.incarnation_id:
+                    self._finish_job(job, 'cancelled', {'error': 'Notebook removed from the queue.'}, graph)
+                    continue
+                upstream = upstream_by_node[job.node_id] & self._jobs.keys()
+                blocked = self._blocked_inputs_for_node(job.node_id, satisfied_inputs_from=upstream)
+                if job.allow_stale:
+                    blocked = [port for port in blocked if port['state'] != ArtifactState.STALE.value]
+                if blocked:
+                    names = ', '.join(port['name'] for port in blocked)
+                    self._finish_job(job, 'skipped', {'error': f'Inputs no longer eligible: {names}.'}, graph)
+                    continue
+                # If an ancestor is submitted after its consumer has started, let
+                # the consumer finish with its original inputs first.
+                waiting = upstream | {node for node in running if job.node_id in upstream_by_node[node]}
+                if waiting:
+                    job.wait_reason = 'Waiting for ' + ', '.join(sorted(waiting))
+                    continue
+                if self.max_parallel_notebooks is not None and len(running) >= self.max_parallel_notebooks:
+                    job.wait_reason = 'Waiting for an execution slot'
+                    continue
+                job.generation = incarnation['generation'] if incarnation else None
+                self._start_job(job)
+                running.add(job.node_id)
+            except Exception as exc:
+                self._finish_job(job, 'failed', {'node_id': job.node_id, 'error': str(exc)}, graph)
+        self._update_requests()
 
-    def _start_managed_run_thread(self, launch: dict[str, Any]) -> None:
-        thread = threading.Thread(
-            target=self._run_managed_plan,
-            args=(
-                cast(Any, launch['project']),
-                int(launch['graph_version']),
-                str(launch['run_id']),
-                cast(ActiveRun, launch['active']),
-                cast(list[str], launch['plan']),
-            ),
-            daemon=True,
+    def _release_unneeded_jobs(self, upstream_by_node: dict[str, set[str]]) -> None:
+        # A queued consumer keeps its producers alive if their original request withdraws.
+        needed = set()
+        for request in self._requests.values():
+            if request.cancelled:
+                continue
+            for job in request.jobs.values():
+                if self._jobs.get(job.node_id) is job and not job.cancel_event.is_set():
+                    needed.add(job.node_id)
+                    if job.status == 'queued':
+                        needed.update(upstream_by_node[job.node_id])
+        for request in self._requests.values():
+            if request.cancelled:
+                request.jobs = {node: job for node, job in request.jobs.items() if node not in needed}
+        for node_id in self._jobs.keys() - needed:
+            self._cancel_job(self._jobs[node_id], 'manual')
+
+    def _start_job(self, job: NotebookExecution) -> None:
+        job.wait_reason = None
+        job.started_at = utc_now_iso()
+        job.started_monotonic = time.monotonic()
+        self._clear_runtime_notices(job.node_id)
+        stdout, stderr = self._execution_log_paths(run_id=job.run_id, node_id=job.node_id)
+        stdout.parent.mkdir(parents=True, exist_ok=True)
+        stdout.touch(exist_ok=True)
+        stderr.touch(exist_ok=True)
+        self.project_service.require_project().state_db.upsert_orchestrator_execution_meta(
+            node_id=job.node_id,
+            run_id=job.run_id,
+            status='running',
+            started_at=job.started_at,
+            stdout_path=str(stdout),
+            stderr_path=str(stderr),
         )
-        thread.start()
+        job.status = 'running'
+        self._publish_run_event(
+            'run.progress',
+            run_id=job.run_id,
+            node_id=job.node_id,
+            started_at=job.started_at,
+            step=job.step,
+            total_steps=job.total_steps,
+        )
+        job.thread = threading.Thread(target=self._execute_node, args=(job,), daemon=True)
+        job.thread.start()
 
-    def _run_managed_plan(
-        self,
-        project,
-        graph_version: int,
-        run_id: str,
-        active: ActiveRun,
-        plan: list[str],
-    ) -> None:
+    def _execute_node(self, job: NotebookExecution) -> None:
         try:
-            for index, current_node_id in enumerate(plan, start=1):
-                active.current_node = current_node_id
-                active.current_node_started_at = utc_now_iso()
-                active.current_node_started_monotonic = time.monotonic()
-                self._clear_runtime_notices(current_node_id)
-                stdout_path, stderr_path = self._prepare_execution_log_files(run_id=run_id, node_id=current_node_id)
-                with self._lock:
-                    self._orchestrator_node_states[current_node_id] = OrchestratorNodeState(
-                        node_id=current_node_id,
-                        incarnation_id=project.state_db.live_incarnation_id(current_node_id) or '',
-                        run_id=run_id,
-                        status='running',
-                        started_at=active.current_node_started_at,
-                    )
-                project.state_db.upsert_orchestrator_execution_meta(
-                    node_id=current_node_id,
-                    run_id=run_id,
-                    status='running',
-                    started_at=active.current_node_started_at,
-                    current_cell=None,
-                    stdout_path=str(stdout_path),
-                    stderr_path=str(stderr_path),
-                )
-                self.project_service.event_service.publish(
-                    'run.progress',
-                    project_id=project.metadata.project_id,
-                    graph_version=graph_version,
-                    payload={
-                        'run_id': run_id,
-                        'node_id': current_node_id,
-                        'step': index,
-                        'total_steps': len(plan),
-                        'started_at': active.current_node_started_at,
-                    },
-                )
-                result = self._run_single_node(run_id, current_node_id, active)
-                self._record_run_warning_notices(run_id=run_id, node_id=current_node_id, result=result)
-                progress = result.get('progress') if isinstance(result.get('progress'), dict) else None
-                total_cells = progress.get('total_cells') if isinstance(progress, dict) else None
-                current_cell_number = progress.get('cell_number') if isinstance(progress, dict) else None
-                if progress is not None:
-                    project.state_db.upsert_orchestrator_execution_meta(
-                        node_id=current_node_id,
-                        run_id=run_id,
-                        status='running',
-                        started_at=active.current_node_started_at or utc_now_iso(),
-                        current_cell=cast(dict[str, Any], progress),
-                        total_cells=int(total_cells) if isinstance(total_cells, int) else None,
-                        stdout_path=str(stdout_path),
-                        stderr_path=str(stderr_path),
-                    )
-                if result['status'] == 'cancelled':
-                    finished_at = utc_now_iso()
-                    with self._lock:
-                        self._orchestrator_node_states[current_node_id] = OrchestratorNodeState(
-                            node_id=current_node_id,
-                            incarnation_id=project.state_db.live_incarnation_id(current_node_id) or '',
-                            run_id=run_id,
-                            status='cancelled',
-                            started_at=active.current_node_started_at,
-                            completed_at=finished_at,
-                        )
-                    project.state_db.upsert_orchestrator_execution_meta(
-                        node_id=current_node_id,
-                        run_id=run_id,
-                        status='cancelled',
-                        started_at=active.current_node_started_at or finished_at,
-                        ended_at=finished_at,
-                        duration_seconds=self._elapsed_seconds(active.current_node_started_monotonic),
-                        current_cell=cast(dict[str, Any], progress) if progress is not None else None,
-                        total_cells=int(total_cells) if isinstance(total_cells, int) else None,
-                        last_completed_cell_number=int(current_cell_number) - 1
-                        if isinstance(current_cell_number, int) and current_cell_number > 1
-                        else None,
-                        stdout_path=str(stdout_path),
-                        stderr_path=str(stderr_path),
-                    )
-                    cancelled_by_graph_edit = active.cancel_reason == 'graph_edit'
-                    project.state_db.update_run_status(run_id, RunStatus.CANCELLED)
-                    if cancelled_by_graph_edit:
-                        self._record_graph_edit_interruption(run_id=run_id, active_run=active)
-                    self.project_service.event_service.publish(
-                        'run.failed',
-                        project_id=project.metadata.project_id,
-                        graph_version=graph_version,
-                        payload={
-                            'run_id': run_id,
-                            'status': 'cancelled',
-                            'cancelled_by_graph_edit': cancelled_by_graph_edit,
-                        },
-                    )
-                    return
-                if result['status'] != 'ok':
-                    finished_at = utc_now_iso()
-                    with self._lock:
-                        self._orchestrator_node_states[current_node_id] = OrchestratorNodeState(
-                            node_id=current_node_id,
-                            incarnation_id=project.state_db.live_incarnation_id(current_node_id) or '',
-                            run_id=run_id,
-                            status='failed',
-                            started_at=active.current_node_started_at,
-                            completed_at=finished_at,
-                        )
-                    project.state_db.upsert_orchestrator_execution_meta(
-                        node_id=current_node_id,
-                        run_id=run_id,
-                        status='failed',
-                        started_at=active.current_node_started_at or finished_at,
-                        ended_at=finished_at,
-                        duration_seconds=self._elapsed_seconds(active.current_node_started_monotonic),
-                        current_cell=cast(dict[str, Any], progress) if progress is not None else None,
-                        total_cells=int(total_cells) if isinstance(total_cells, int) else None,
-                        last_completed_cell_number=int(current_cell_number) - 1
-                        if isinstance(current_cell_number, int) and current_cell_number > 1
-                        else None,
-                        stdout_path=str(stdout_path),
-                        stderr_path=str(stderr_path),
-                        error=str(result.get('traceback') or result.get('error') or 'Run failed.'),
-                    )
-                    self._record_run_failure_notice(run_id=run_id, result=result)
-                    project.state_db.update_run_status(run_id, RunStatus.FAILED, failure_json=result)
-                    self.project_service.event_service.publish(
-                        'run.failed',
-                        project_id=project.metadata.project_id,
-                        graph_version=graph_version,
-                        payload={'run_id': run_id, 'failure': result},
-                    )
-                    return
-                finished_at = utc_now_iso()
-                with self._lock:
-                    self._orchestrator_node_states[current_node_id] = OrchestratorNodeState(
-                        node_id=current_node_id,
-                        incarnation_id=project.state_db.live_incarnation_id(current_node_id) or '',
-                        run_id=run_id,
-                        status='succeeded',
-                        started_at=active.current_node_started_at,
-                        completed_at=finished_at,
-                    )
-                project.state_db.upsert_orchestrator_execution_meta(
-                    node_id=current_node_id,
-                    run_id=run_id,
-                    status='succeeded',
-                    started_at=active.current_node_started_at or finished_at,
-                    ended_at=finished_at,
-                    duration_seconds=self._elapsed_seconds(active.current_node_started_monotonic),
-                    current_cell=None,
-                    total_cells=int(total_cells) if isinstance(total_cells, int) else None,
-                    last_completed_cell_number=int(total_cells) if isinstance(total_cells, int) else None,
-                    stdout_path=str(stdout_path),
-                    stderr_path=str(stderr_path),
-                )
-                self._record_notebook_execution_success(
-                    node_id=current_node_id,
-                    run_id=run_id,
-                    started_at=active.current_node_started_at or finished_at,
-                    finished_at=finished_at,
-                )
-            project.state_db.update_run_status(run_id, RunStatus.SUCCEEDED)
-            self.project_service.event_service.publish(
-                'run.finished',
-                project_id=project.metadata.project_id,
-                graph_version=graph_version,
-                payload={'run_id': run_id, 'status': 'succeeded'},
-            )
+            result = self._run_single_node(job.run_id, job.node_id, job)
         except Exception as exc:
-            failure = {'status': 'error', 'node_id': active.current_node or 'project', 'error': str(exc), 'outputs': []}
-            self._record_run_failure_notice(run_id=run_id, result=failure)
-            project.state_db.update_run_status(run_id, RunStatus.FAILED, failure_json=failure)
-            self.project_service.event_service.publish(
-                'run.failed',
-                project_id=project.metadata.project_id,
-                graph_version=graph_version,
-                payload={'run_id': run_id, 'failure': failure},
+            result = {'status': 'error', 'node_id': job.node_id, 'error': str(exc), 'outputs': []}
+        with self._lock:
+            graph = self.project_service.graph()
+            status = 'succeeded' if result['status'] == 'ok' else 'failed'
+            if job.cancel_event.is_set() or result['status'] == 'cancelled':
+                status = 'cancelled'
+            try:
+                db = self.project_service.require_project().state_db
+                if (db.live_incarnation_id(job.node_id) or '') == job.incarnation_id:
+                    self._record_worker_result(job, status, result)
+            except Exception as exc:
+                status, result = 'failed', {'node_id': job.node_id, 'error': str(exc)}
+            self._finish_job(job, status, result if status != 'succeeded' else None, graph)
+            self._dispatch()
+
+    def _record_worker_result(self, job: NotebookExecution, status: str, result: dict[str, Any]) -> None:
+        finished_at = utc_now_iso()
+        progress = result.get('progress') or {}
+        total_cells = progress.get('total_cells')
+        last_cell = total_cells
+        if status != 'succeeded':
+            cell = progress.get('cell_number')
+            last_cell = cell - 1 if isinstance(cell, int) and cell > 1 else None
+        stdout, stderr = self._execution_log_paths(run_id=job.run_id, node_id=job.node_id)
+        self.project_service.require_project().state_db.upsert_orchestrator_execution_meta(
+            node_id=job.node_id,
+            run_id=job.run_id,
+            status=status,
+            started_at=job.started_at or finished_at,
+            ended_at=finished_at,
+            duration_seconds=self._elapsed_seconds(job.started_monotonic),
+            current_cell=None if status == 'succeeded' else progress or None,
+            total_cells=total_cells,
+            last_completed_cell_number=last_cell,
+            error=result.get('traceback') or result.get('error'),
+            stdout_path=str(stdout),
+            stderr_path=str(stderr),
+        )
+        self._record_run_warning_notices(run_id=job.run_id, node_id=job.node_id, result=result)
+        if status == 'succeeded':
+            self._record_notebook_execution_success(
+                node_id=job.node_id,
+                run_id=job.run_id,
+                started_at=job.started_at or finished_at,
+                finished_at=finished_at,
             )
-        finally:
-            with self._lock:
-                if self._active_run is not None and self._active_run.run_id == run_id:
-                    self._active_run = None
-                    self._orchestrator_node_states = {}
+
+    def _finish_job(
+        self, job: NotebookExecution, status: str, failure: dict[str, Any] | None, graph: GraphData
+    ) -> None:
+        self._set_terminal(job, status, failure)
+        if status == 'succeeded' or not any(
+            node.id == job.node_id and (not job.incarnation_id or node.incarnation_id == job.incarnation_id)
+            for node in graph.nodes
+        ):
+            return
+        # Even if a failed producer pushed an artifact before it exited, queued
+        # descendants were waiting for this execution to succeed.
+        for node_id in dependency_closure(graph, job.node_id, upstream=False):
+            child = self._jobs.get(node_id)
+            if child is not None and child.status == 'queued':
+                self._set_terminal(child, 'skipped', {'error': f'Upstream notebook `{job.node_id}` {status}.'})
+
+    def _set_terminal(self, job: NotebookExecution, status: str, failure: dict[str, Any] | None) -> None:
+        del self._jobs[job.node_id]
+        job.status = status
+        job.wait_reason = None
+        job.completed_at = utc_now_iso()
+        job.failure = {'node_id': job.node_id, **failure} if failure else None
+        if (
+            self.project_service.require_project().state_db.live_incarnation_id(job.node_id) or ''
+        ) != job.incarnation_id:
+            return
+        if status == 'failed' and job.failure:
+            self._record_run_failure_notice(run_id=job.run_id, result=job.failure)
+        elif status == 'skipped' or job.cancel_reason == 'graph_edit':
+            code = 'run_skipped' if status == 'skipped' else 'run_interrupted_by_graph_edit'
+            message = failure['error'] if status == 'skipped' and failure else 'The graph changed.'
+            self.project_service.record_notice(
+                issue_id=f'{code}:{job.run_id}:{job.node_id}',
+                node_id=job.node_id,
+                severity=ValidationSeverity.WARNING,
+                code=code,
+                message=f'Notebook `{job.node_id}` {status}: {message}',
+                details={'run_id': job.run_id, 'node_id': job.node_id},
+            )
+        self._publish_run_event('run.progress', run_id=job.run_id, node_id=job.node_id, status=status)
+
+    def _update_requests(self) -> None:
+        db = self.project_service.require_project().state_db
+        for run_id, request in list(self._requests.items()):
+            jobs = request.jobs.values()
+            statuses = {job.status for job in jobs}
+            if request.status == RunStatus.QUEUED and 'running' in statuses:
+                request.status = RunStatus.RUNNING
+                db.update_run_status(run_id, RunStatus.RUNNING)
+                self._publish_run_event(
+                    'run.started', run_id=run_id, node_ids=list(request.jobs), mode=request.mode.value
+                )
+            if statuses & {'queued', 'running'}:
+                continue
+            failure = next((job.failure for job in jobs if job.status == 'failed'), None)
+            if request.cancelled:
+                status = RunStatus.CANCELLED
+            elif failure:
+                status = RunStatus.FAILED
+            elif 'cancelled' in statuses:
+                status = RunStatus.CANCELLED
+            elif 'skipped' in statuses:
+                status = RunStatus.FAILED
+                failure = next(job.failure for job in jobs if job.status == 'skipped')
+            else:
+                status = RunStatus.SUCCEEDED
+            db.update_run_status(run_id, status, failure_json=failure)
+            request.status = status
+            del self._requests[run_id]
+            self._publish_run_event(
+                'run.finished' if status == RunStatus.SUCCEEDED else 'run.failed',
+                run_id=run_id,
+                status=status.value,
+                failure=failure,
+                cancelled_by_graph_edit=any(job.cancel_reason == 'graph_edit' for job in jobs),
+            )
 
     def _record_run_failure_notice(self, *, run_id: str, result: dict[str, Any]) -> None:
         node_id = str(result.get('node_id') or 'project')
@@ -1145,42 +1197,6 @@ class RunService:
             last_run_finished_at=finished_at,
         )
 
-    def _record_graph_edit_interruption(self, *, run_id: str, active_run: ActiveRun) -> None:
-        issue_id = build_issue_id(
-            node_id='project',
-            severity=ValidationSeverity.WARNING,
-            code='run_interrupted_by_graph_edit',
-            message='An active run was interrupted because the graph changed.',
-            details={'run_id': run_id},
-        )
-        self.project_service.record_notice(
-            issue_id=issue_id,
-            node_id=None,
-            severity=ValidationSeverity.WARNING,
-            code='run_interrupted_by_graph_edit',
-            message='An active run was interrupted because the graph changed.',
-            details={
-                'run_id': run_id,
-                'current_node': active_run.current_node,
-                'node_ids': list(active_run.node_ids),
-            },
-        )
-
-    def _outputs_for_node(self, node_id: str) -> dict[str, dict[str, Any]]:
-        interface = self.project_service.latest_interface(node_id)
-        if interface is None:
-            return {}
-        return {
-            port['name']: {
-                'data_type': port['data_type'],
-                'role': port['role'],
-                'description': port.get('description'),
-                'kind': port.get('kind', 'value'),
-                'direction': 'output',
-            }
-            for port in interface.get('outputs', [])
-        }
-
     def _asset_declarations_for_node(self, node_id: str) -> dict[str, dict[str, Any]]:
         declarations = self.project_service.require_project().state_db.list_asset_declarations(node_id)
         return {
@@ -1194,14 +1210,10 @@ class RunService:
             for declaration in declarations
         }
 
-    def _prepare_execution_log_files(self, *, run_id: str, node_id: str) -> tuple[Path, Path]:
+    def _execution_log_paths(self, *, run_id: str, node_id: str) -> tuple[Path, Path]:
         project = self.project_service.require_project()
         stdout_path = project.paths.execution_logs_dir / f'{run_id}_{node_id}.stdout.log'
         stderr_path = project.paths.execution_logs_dir / f'{run_id}_{node_id}.stderr.log'
-        stdout_path.parent.mkdir(parents=True, exist_ok=True)
-        stderr_path.parent.mkdir(parents=True, exist_ok=True)
-        stdout_path.touch(exist_ok=True)
-        stderr_path.touch(exist_ok=True)
         return stdout_path, stderr_path
 
     @staticmethod
@@ -1217,27 +1229,3 @@ class RunService:
         if started_monotonic is None:
             return None
         return max(time.monotonic() - started_monotonic, 0.0)
-
-
-def _affected_plan_nodes(active_run: ActiveRun, changed_node_ids: list[str], graph: GraphData) -> list[str]:
-    if not changed_node_ids:
-        return []
-    remaining_nodes = _remaining_plan_nodes(active_run)
-    if not remaining_nodes:
-        return []
-    graph_node_ids = {node.id for node in graph.nodes}
-    affected = set(changed_node_ids)
-    for node_id in changed_node_ids:
-        if node_id in graph_node_ids:
-            affected.update(downstream_closure(graph, node_id))
-    return [node_id for node_id in remaining_nodes if node_id in affected]
-
-
-def _remaining_plan_nodes(active_run: ActiveRun) -> list[str]:
-    if active_run.current_node is None:
-        return list(active_run.node_ids)
-    try:
-        current_index = active_run.node_ids.index(active_run.current_node)
-    except ValueError:
-        return list(active_run.node_ids)
-    return active_run.node_ids[current_index:]

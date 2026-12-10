@@ -114,13 +114,13 @@ Starts a noninteractive managed run. `target` is exactly one of:
 
 `action` is omitted for the initial request, or is `use_stale` or `run_upstream`
 after a user-approved confirmation. `edit_run` is deliberately unavailable. A
-successful start returns a running run ID; a `noop` result means no runnable work.
+successful start returns a run ID with status `queued` or `running`; a `noop` result means no runnable work.
 
 ### `cancel_run`
 
 Requests cancellation for the active matching `run_id`. It returns `cancelling`
 when accepted or `not_running` when no matching run is active. Cancellation is
-asynchronous and this call is safe to retry.
+asynchronous and this call is safe to retry. Notebooks still needed by another request continue.
 
 ### Notebook source
 

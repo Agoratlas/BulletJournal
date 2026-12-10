@@ -1024,6 +1024,7 @@ def test_sse_response_flushes_pending_session_events_before_polling(monkeypatch)
 def test_run_service_publish_pending_session_events_detects_exited_sessions() -> None:
     event_service = FakePublishedEventService()
     project_service = SimpleNamespace(
+        execution_lock=threading.RLock(),
         event_service=event_service,
         require_project=lambda: SimpleNamespace(metadata=SimpleNamespace(project_id='demo')),
         graph=lambda: SimpleNamespace(meta={'graph_version': 7}),
@@ -1052,6 +1053,7 @@ def test_run_service_publish_pending_session_events_detects_exited_sessions() ->
 def test_run_service_publishes_session_stopped_event_when_session_exits() -> None:
     event_service = FakePublishedEventService()
     project_service = SimpleNamespace(
+        execution_lock=threading.RLock(),
         event_service=event_service,
         require_project=lambda: SimpleNamespace(metadata=SimpleNamespace(project_id='demo')),
         graph=lambda: SimpleNamespace(meta={'graph_version': 7}),

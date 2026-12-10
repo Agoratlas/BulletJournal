@@ -61,6 +61,15 @@ def controller_token_from_env() -> str | None:
     return stripped or None
 
 
+def max_parallel_notebooks_from_env() -> int | None:
+    value = os.environ.get('BULLETJOURNAL_MAX_PARALLEL_NOTEBOOKS')
+    if value is None:
+        return None
+    if not value.isascii() or not value.isdecimal() or int(value) < 1:
+        raise ValueError('BULLETJOURNAL_MAX_PARALLEL_NOTEBOOKS must be a positive integer when set.')
+    return int(value)
+
+
 def mcp_enabled_from_env() -> bool:
     """Return the explicitly enabled MCP feature flag.
 

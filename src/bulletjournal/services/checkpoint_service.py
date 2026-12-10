@@ -14,6 +14,7 @@ from bulletjournal.domain.errors import NotFoundError
 from bulletjournal.domain.graph_bindings import resolve_input_binding
 from bulletjournal.domain.hashing import combine_hashes, hash_json, sha256_bytes
 from bulletjournal.execution.planner import topological_nodes
+from bulletjournal.services.project_service import synchronized_with_execution
 from bulletjournal.storage.atomic_write import atomic_write_text
 from bulletjournal.storage.project_lock import ProjectLock
 from bulletjournal.utils import copy_tree, json_dumps, utc_now_iso
@@ -68,6 +69,7 @@ class CheckpointService:
     def list_checkpoints(self) -> list[dict[str, object]]:
         return [asdict(checkpoint) for checkpoint in self.project_service.require_project().state_db.list_checkpoints()]
 
+    @synchronized_with_execution
     def restore_checkpoint(self, checkpoint_id: str) -> dict[str, object]:
         project = self.project_service.require_project()
         checkpoints = {checkpoint.checkpoint_id: checkpoint for checkpoint in project.state_db.list_checkpoints()}
@@ -82,6 +84,10 @@ class CheckpointService:
             ProjectLock(project.paths.project_lock_path).exclusive(),
             self.project_service.suspend_automatic_checkpoints(),
         ):
+            runs = self.project_service.run_service
+            if runs is not None and runs.has_active_run():
+                graph = self.project_service.graph()
+                runs.interrupt_active_run_if_nodes_affected([node.id for node in graph.nodes], graph)
             if project.paths.graph_dir.exists():
                 shutil.rmtree(project.paths.graph_dir)
             if project.paths.notebooks_dir.exists():
@@ -113,6 +119,8 @@ class CheckpointService:
                     'Checkpoint head metadata is unavailable; graph and source were restored without saved heads.',
                     {'reason': manifest_error},
                 )
+        if runs is not None:
+            runs.recheck_queue()
         project.state_db.mark_checkpoint_restored(checkpoint_id)
         self.project_service.event_service.publish(
             'checkpoint.restored',

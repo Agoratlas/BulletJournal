@@ -13,6 +13,7 @@ from typing import Any
 from bulletjournal.domain.enums import ArtifactState, NodeKind
 from bulletjournal.domain.errors import GraphValidationError, NotFoundError, TombstoneExpiredError
 from bulletjournal.domain.graph_bindings import (
+    input_consumers,
     organizer_interface_for_node,
     organizer_ports_from_ui,
     resolve_input_binding,
@@ -37,6 +38,7 @@ from bulletjournal.domain.type_system import types_compatible
 from bulletjournal.execution.planner import downstream_closure, topological_nodes, visible_edge_id
 from bulletjournal.parser.interface_parser import parse_notebook_interface
 from bulletjournal.services.notebook_freshness import lineage_metadata_for_notebook, notebook_uses_execution_head
+from bulletjournal.services.project_service import synchronized_with_execution
 from bulletjournal.storage.atomic_write import atomic_write_text
 from bulletjournal.storage.graph_store import GraphStore
 from bulletjournal.templates.notebook_draft import render_notebook_inputs
@@ -68,6 +70,7 @@ class GraphService:
             'layout': [entry.to_dict() for entry in graph.layout],
         }
 
+    @synchronized_with_execution
     def apply_operations(
         self, graph_version: int, operations: list[dict[str, Any]], *, request_id: str | None = None
     ) -> dict[str, Any]:
@@ -157,13 +160,11 @@ class GraphService:
                     )
                 elif op_type == 'add_edge':
                     self._add_edge(graph, operation, pending_interfaces_by_node=pending_notebook_interfaces)
-                    stale_roots.add(str(operation['target_node']))
-                    interruption_roots.add(str(operation['target_node']))
+                    stale_roots.update(input_consumers(graph, operation['target_node'], operation['target_port']))
                 elif op_type == 'remove_edge':
                     edge = self._remove_edge(graph, str(operation['edge_id']))
                     if edge is not None:
-                        stale_roots.add(edge.target_node)
-                        interruption_roots.add(edge.target_node)
+                        stale_roots.update(input_consumers(graph, edge.target_node, edge.target_port))
                 elif op_type == 'update_node_layout':
                     self._update_layout(graph, operation)
                 elif op_type == 'update_node_title':
@@ -192,19 +193,18 @@ class GraphService:
                         pending_dashboard_renames.append(
                             (renamed['old_node_id'], renamed['new_node_id'], renamed['title'])
                         )
-                    interruption_roots.add(renamed['new_node_id'])
+                    if renamed['new_node_id'] != renamed['old_node_id']:
+                        interruption_roots.add(renamed['new_node_id'])
                 elif op_type == 'update_constant_node':
                     updated = self._update_constant_node(graph, operation)
                     if not updated['changed']:
                         continue
                     stale_roots.update(updated['stale_roots'])
-                    interruption_roots.update(updated['stale_roots'])
                     pending_artifact_state_resets.append((updated['node_id'], updated['artifact_name']))
                     pending_input_heads.append((updated['node_id'], updated['artifact_name']))
                 elif op_type == 'update_organizer_ports':
                     removed_targets = self._update_organizer_ports(graph, operation)
                     stale_roots.update(removed_targets)
-                    interruption_roots.update(removed_targets)
                 elif op_type == 'update_area_style':
                     self._update_area_style(graph, operation)
                 elif op_type == 'update_node_frozen':
@@ -213,7 +213,6 @@ class GraphService:
                     pending_tombstones.append(self._prepare_tombstone_node(graph, str(operation['node_id'])))
                     deleted = self._delete_node(graph, str(operation['node_id']))
                     stale_roots.update(deleted['stale_roots'])
-                    interruption_roots.update(deleted['stale_roots'])
                     interruption_roots.add(str(deleted['node_id']))
                     if deleted['delete_notebook_file']:
                         pending_notebook_deletes.append(str(deleted['node_id']))
@@ -224,6 +223,7 @@ class GraphService:
                 else:
                     raise GraphValidationError(f'Unsupported graph operation `{op_type}`.')
             self._validate_graph(graph)
+            interruption_roots.update(stale_roots)
             tombstone_mutations = self._publish_tombstones(pending_tombstones)
             if interruption_roots and self.project_service.run_service is not None:
                 active_run_interruption = self.project_service.run_service.interrupt_active_run_if_nodes_affected(
@@ -299,6 +299,8 @@ class GraphService:
             if stale_roots:
                 self.mark_nodes_and_downstream_stale(sorted(stale_roots))
                 self.restore_nodes_and_downstream_ready_if_lineage_matches(sorted(stale_roots))
+            if active_run_interruption:
+                self.project_service.run_service.recheck_queue()
         self.project_service.create_automatic_checkpoint_if_due()
         snapshot = self.project_service.graph_patch_payload()
         response = {
@@ -325,7 +327,7 @@ class GraphService:
             remove = False
             if edge.source_node == node_id and edge.source_port in removed_source_ports:
                 remove = True
-                stale_roots.add(edge.target_node)
+                stale_roots.update(input_consumers(graph, edge.target_node, edge.target_port))
             if edge.target_node == node_id and edge.target_port in removed_target_ports:
                 remove = True
                 stale_roots.add(node_id)
@@ -963,9 +965,10 @@ class GraphService:
             'data_type': next_data_type,
         }
         stale_targets = {
-            edge.target_node
+            consumer
             for edge in graph.edges
             if edge.source_node == node_id and edge.source_port == artifact_name
+            for consumer in input_consumers(graph, edge.target_node, edge.target_port)
         }
         return {
             'node_id': node_id,
@@ -1155,9 +1158,10 @@ class GraphService:
         }
         stale_roots = sorted(
             {
-                edge.target_node
+                consumer
                 for edge in graph.edges
                 if edge.source_node == node_id and edge.source_port in set(removed_keys) | changed_keys
+                for consumer in input_consumers(graph, edge.target_node, edge.target_port)
             }
         )
         if removed_keys:
@@ -1261,7 +1265,14 @@ class GraphService:
         blockers = []
         if node is not None and node.kind != NodeKind.AREA and self.project_service.block_is_frozen(node):
             blockers.append(node)
-        stale_roots = sorted({edge.target_node for edge in graph.edges if edge.source_node == node_id})
+        stale_roots = sorted(
+            {
+                consumer
+                for edge in graph.edges
+                if edge.source_node == node_id
+                for consumer in input_consumers(graph, edge.target_node, edge.target_port)
+            }
+        )
         downstream_blockers = self.project_service.frozen_block_blockers_for_stale_roots(
             stale_roots,
             graph=graph,
@@ -1390,6 +1401,7 @@ class GraphService:
             for entry in tombstones
         ]
 
+    @synchronized_with_execution
     def restore_tombstone(self, tombstone_id: str, *, request_id: str | None = None) -> dict[str, Any]:
         project = self.project_service.require_project()
         if request_id:
@@ -1438,6 +1450,9 @@ class GraphService:
                 )
             )
         self._validate_graph(graph)
+        runs = self.project_service.run_service
+        if runs is not None:
+            runs.interrupt_active_run_if_nodes_affected([node.id], graph)
         self.project_service.write_graph(graph)
         if node.kind == NodeKind.NOTEBOOK and manifest.get('notebook_source') is not None:
             project.paths.notebook_path(node.id).write_text(str(manifest['notebook_source']), encoding='utf-8')
@@ -1448,6 +1463,8 @@ class GraphService:
         project.state_db.restore_tombstone_state(tombstone_id, dict(manifest['state']), restored_at=utc_now_iso())
         self._reparse_notebooks({node.id} if node.kind == NodeKind.NOTEBOOK else set())
         self.restore_nodes_and_downstream_ready_if_lineage_matches([node.id])
+        if runs is not None:
+            runs.recheck_queue()
         skipped_dashboard_ids: list[str] = []
         if self.project_service.dashboard_service is not None:
             skipped_dashboard_ids = self.project_service.dashboard_service.restore_node_references(

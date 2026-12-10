@@ -19,6 +19,7 @@ from bulletjournal.domain.hashing import combine_hashes, hash_json
 from bulletjournal.domain.models import constant_artifact_name, constant_data_type
 from bulletjournal.domain.type_system import is_tabular
 from bulletjournal.services.graph_service import GraphService
+from bulletjournal.services.project_service import synchronized_with_execution
 from bulletjournal.storage.project_lock import ProjectLock
 from bulletjournal.utils import utc_now_iso
 
@@ -157,6 +158,7 @@ class ArtifactService:
         self.project_service.dismiss_undefined_constant_notice(node_id)
         return result
 
+    @synchronized_with_execution
     def clear_constant_value(
         self,
         node_id: str,
@@ -179,13 +181,10 @@ class ArtifactService:
         project.state_db.delete_artifact_state(node_id, artifact_name)
         project.state_db.ensure_artifact_head(node_id, artifact_name, ArtifactState.PENDING)
         self.project_service.record_undefined_constant_notice(node)
-        if interrupt_active_run and self.project_service.run_service is not None:
-            self.project_service.run_service.interrupt_active_run_if_nodes_affected(
-                [node_id],
-                self.project_service.graph(),
-            )
         if propagate_downstream_stale:
             GraphService(self.project_service).mark_downstream_stale([node_id])
+        if interrupt_active_run:
+            self._interrupt_affected_runs(node_id)
         return self.get_artifact(node_id, artifact_name)
 
     def _persist_uploaded_file(self, *, filename: str, content: bytes) -> dict[str, Any]:
@@ -252,6 +251,7 @@ class ArtifactService:
             format_label = {'parquet': 'Parquet', 'xlsx': 'XLSX'}.get(dataframe_format, 'CSV')
             raise InvalidRequestError(f'Failed to store {format_label} upload for constant block: {exc}.') from exc
 
+    @synchronized_with_execution
     def _save_managed_artifact(
         self,
         *,
@@ -328,13 +328,16 @@ class ArtifactService:
                 'version_id': version_id,
             },
         )
-        if interrupt_active_run and self.project_service.run_service is not None:
-            self.project_service.run_service.interrupt_active_run_if_nodes_affected(
-                [node_id],
-                self.project_service.graph(),
-            )
+        if interrupt_active_run:
+            self._interrupt_affected_runs(node_id)
         return self.get_artifact(node_id, artifact_name)
 
+    def _interrupt_affected_runs(self, node_id: str) -> None:
+        runs = self.project_service.run_service
+        if runs is not None and runs.interrupt_active_run_if_nodes_affected([node_id], self.project_service.graph()):
+            runs.recheck_queue()
+
+    @synchronized_with_execution
     def set_artifact_state(
         self,
         node_id: str,
@@ -378,8 +381,11 @@ class ArtifactService:
             GraphService(self.project_service).mark_downstream_stale([node_id])
         elif state == ArtifactState.READY:
             GraphService(self.project_service).restore_nodes_and_downstream_ready_if_lineage_matches([node_id])
+        if propagate_downstream_stale:
+            self._interrupt_affected_runs(node_id)
         return self.get_artifact(node_id, artifact_name)
 
+    @synchronized_with_execution
     def set_node_output_states(
         self,
         node_id: str,
@@ -457,6 +463,8 @@ class ArtifactService:
             GraphService(self.project_service).mark_downstream_stale([node_id])
         elif (changed_artifacts or changed_assets) and state == ArtifactState.READY:
             GraphService(self.project_service).restore_nodes_and_downstream_ready_if_lineage_matches([node_id])
+        if changed_artifacts or changed_assets:
+            self._interrupt_affected_runs(node_id)
         return {
             'node_id': node_id,
             'artifact_names': changed_artifacts,

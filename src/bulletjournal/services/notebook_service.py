@@ -9,6 +9,7 @@ from bulletjournal.domain.models import AssetDeclaration, NotebookInterface, Par
 from bulletjournal.parser import parse_notebook_contract
 from bulletjournal.parser.validation import build_issue
 from bulletjournal.services.notebook_freshness import lineage_metadata_for_notebook, notebook_uses_execution_head
+from bulletjournal.services.project_service import synchronized_with_execution
 from bulletjournal.storage.atomic_write import atomic_write_text
 
 
@@ -16,6 +17,7 @@ class NotebookService:
     def __init__(self, project_service) -> None:
         self.project_service = project_service
 
+    @synchronized_with_execution
     def reparse_notebook(self, node_id: str) -> dict[str, Any]:
         project = self.project_service.require_project()
         node = self.project_service.get_node(node_id)
@@ -29,6 +31,11 @@ class NotebookService:
         contract = parse_notebook_contract(notebook_path, node_id=node_id)
         interface_payload = contract.interface.to_dict()
         blocking_errors = [issue for issue in contract.issues if issue.severity == ValidationSeverity.ERROR]
+        changed = previous_interface is not None and previous_interface.get('source_hash') != contract.source_hash
+        if (changed or blocking_errors) and self.project_service.run_service is not None:
+            self.project_service.run_service.interrupt_active_run_if_nodes_affected(
+                [node_id], self.project_service.graph()
+            )
         removed_edges: list[dict[str, Any]] = []
         if not blocking_errors:
             removed_edges = self._sync_ports(node_id, previous_interface, contract.interface)
@@ -52,7 +59,6 @@ class NotebookService:
                     message=warning.message,
                     details=warning.details,
                 )
-            changed = previous_interface is not None and previous_interface.get('source_hash') != contract.source_hash
             first_parse = previous_interface is None
             if changed or first_parse:
                 if changed:
@@ -70,11 +76,6 @@ class NotebookService:
                 node_id, contract.interface.to_dict(), changed=changed, first_parse=first_parse
             )
             if changed:
-                if self.project_service.run_service is not None:
-                    self.project_service.run_service.interrupt_active_run_if_nodes_affected(
-                        [node_id],
-                        self.project_service.graph(),
-                    )
                 self._mark_node_outputs_stale(node_id)
                 from bulletjournal.services.graph_service import GraphService
 
@@ -134,6 +135,7 @@ class NotebookService:
             'next_offset': next_offset,
         }
 
+    @synchronized_with_execution
     def update_notebook_source(self, node_id: str, source_text: str) -> dict[str, Any]:
         project = self.project_service.require_project()
         node = self.project_service.get_node(node_id)
@@ -146,8 +148,11 @@ class NotebookService:
             raise FileNotFoundError(f'Notebook file not found: {notebook_path}')
         atomic_write_text(notebook_path, source_text)
         interface = self.reparse_notebook(node_id)
+        if self.project_service.run_service is not None:
+            self.project_service.run_service.recheck_queue()
         return {'node_id': node_id, 'interface': interface}
 
+    @synchronized_with_execution
     def patch_notebook_source(
         self,
         node_id: str,

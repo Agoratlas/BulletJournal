@@ -20,6 +20,8 @@ class RunManifest:
     stdout_path: str | None = None
     stderr_path: str | None = None
     result_path: str | None = None
+    incarnation_id: str | None = None
+    generation: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

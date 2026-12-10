@@ -32,6 +32,7 @@ import type { ArtifactState, NodeRecord, Port, ProjectSnapshot } from '../lib/ty
 import { typesCompatible } from '../lib/typeCompatibility'
 import { NOTEBOOK_DRAFT_HEADER_HEIGHT, type NotebookDraft } from '../lib/notebookDrafts'
 import { ArtifactCounts } from './ArtifactCounts'
+import { ExecutionCancelButton, ExecutionTimer } from './ExecutionQueue'
 import { Check, Eye, Pencil, Play, X } from './Icons'
 import { PortLabel, displayPortName } from './PortLabel'
 import { typeColor as resolveTypeColor } from '../lib/typeColors'
@@ -46,9 +47,6 @@ type GraphCanvasProps = {
   serverNowClientAnchorMs?: number
   selectedNodeIds: string[]
   selectedEdgeIds: string[]
-  activeRunNodeId?: string | null
-  queuedRunNodeIds?: string[]
-  completedRunNodeIds?: string[]
   activeEditorNodeIds?: string[]
   onConnect: (connection: Connection) => void
   onEdgesChange: (changes: EdgeChange[]) => void
@@ -64,6 +62,7 @@ type GraphCanvasProps = {
   onOpenEditor: (nodeId: string) => void
   onOpenDashboard: (nodeId: string, options?: { newTab?: boolean }) => void
   onKillEditor: (nodeId: string) => void
+  onCancelExecution: (node: NodeRecord) => void
   onRunNode: (nodeId: string, mode: 'run_stale' | 'run_all' | 'edit_run', scope?: 'node' | 'ancestors' | 'descendants') => void
   onOpenArtifacts: (nodeId: string) => void
   onOpenAssets: (nodeId: string) => void
@@ -106,9 +105,6 @@ type BulletJournalNodeData = {
   snapshot: ProjectSnapshot
   serverNowMs: number
   serverNowClientAnchorMs: number
-  activeRunNodeId: string | null
-  queuedRunNodeIds: string[]
-  completedRunNodeIds: string[]
   onSelect: (nodeId: string, options?: { additive?: boolean }) => void
   onNodeContextMenu: (nodeId: string, position: { x: number; y: number }) => void
   onPortContextMenu: (nodeId: string, portName: string, side: 'input' | 'output', position: { x: number; y: number }) => void
@@ -118,6 +114,7 @@ type BulletJournalNodeData = {
   onOpenEditor: (nodeId: string) => void
   onOpenDashboard: (nodeId: string, options?: { newTab?: boolean }) => void
   onKillEditor: (nodeId: string) => void
+  onCancelExecution: GraphCanvasProps['onCancelExecution']
   onRunNode: (nodeId: string, mode: 'run_stale' | 'run_all' | 'edit_run', scope?: 'node' | 'ancestors' | 'descendants') => void
   onOpenArtifacts: (nodeId: string) => void
   onOpenAssets: (nodeId: string) => void
@@ -636,18 +633,16 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
   const hasBlockingValidationIssues = blockingValidationIssues.length > 0
   const validationSummary = blockingValidationIssues.map((issue) => issue.message).join('\n')
   const hasActiveEditor = data.activeEditorNodeIds.includes(node.id)
-  const isExecutionActive = data.activeRunNodeId === node.id
-  const isExecutionQueued = data.queuedRunNodeIds.includes(node.id)
+  const isExecutionActive = node.orchestrator_state?.status === 'running'
+  const isExecutionQueued = node.orchestrator_state?.status === 'queued'
   const isEditorBlockedByExecution = !hasActiveEditor && (isExecutionActive || isExecutionQueued)
-  const isExecutionComplete = data.completedRunNodeIds.includes(node.id)
+  const isExecutionComplete = node.orchestrator_state?.status === 'succeeded'
   const editorBlockedReason = isExecutionActive
     ? 'Cannot open the editor while this notebook is executing.'
     : isExecutionQueued
       ? 'Cannot open the editor while this notebook is queued for execution.'
       : undefined
   const executionMeta = node.execution_meta
-  const serverNowMs = data.serverNowMs
-  const [now, setNow] = useState(() => Date.now())
   const [editorMenuOpen, setEditorMenuOpen] = useState(false)
   const [runMenuOpen, setRunMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
@@ -658,14 +653,6 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
   const dashboardSourceSelected = data.selectedDashboardSourceNodeIds.includes(node.id)
   const showDashboardSourcePort = node.kind === 'notebook' && (data.selectedDashboardId !== null || data.selectedDashboardEdgeNotebookIds.includes(node.id))
   const showDashboardTargetPort = node.kind === 'dashboard' && (data.selectedDashboardId === node.id || data.selectedDashboardEdgeDashboardIds.includes(node.id))
-
-  useEffect(() => {
-    if (!isExecutionActive) {
-      return
-    }
-    const interval = window.setInterval(() => setNow(Date.now()), 100)
-    return () => window.clearInterval(interval)
-  }, [isExecutionActive])
 
   useEffect(() => {
     data.onMenuOpenChange(node.id, hasOpenMenu)
@@ -688,45 +675,17 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
     return () => window.removeEventListener('pointerdown', handlePointerDown)
   }, [editorMenuOpen, runMenuOpen])
 
-  const shouldShowExecutionTimer = Boolean(executionMeta) && (isExecutionActive || executionMeta?.status === 'succeeded')
-  const shouldShowExecutionProgress = !hasActiveEditor && Boolean(executionMeta)
-  const usesExecutionFreshnessHead = node.kind === 'notebook' && outputs.length === 0
-  const playButtonIsExecuting = node.kind === 'notebook' && (isExecutionActive || isExecutionQueued)
+  const previousDuration = executionMeta?.status === 'cancelled' ? executionMeta.last_successful_duration_seconds
+    : executionMeta?.status === 'succeeded' ? executionMeta.duration_seconds : null
   const playButtonNeedsAttention = node.kind === 'notebook' && (
     counts.stale > 0
     || counts.pending > 0
     || node.state === 'stale'
     || node.state === 'pending'
-    || (usesExecutionFreshnessHead && (isExecutionQueued || isExecutionActive))
   )
-  const approxServerNowMs = serverNowMs + (now - data.serverNowClientAnchorMs)
-  const totalCells = executionMeta?.total_cells ?? null
-  const runningCellNumber = executionMeta?.current_cell?.cell_number ?? null
-  const completedCells = executionMeta?.status === 'succeeded'
-    ? (totalCells ?? 0)
-    : isExecutionActive && typeof runningCellNumber === 'number' && runningCellNumber > 1
-      ? runningCellNumber - 1
-      : (executionMeta?.last_completed_cell_number ?? 0)
-  const completedProgressPercent = totalCells && totalCells > 0
-    ? Math.min((completedCells / totalCells) * 100, 100)
-    : 0
-  const runningSegmentPercent = totalCells && totalCells > 0 && isExecutionActive
-    ? 100 / totalCells
-    : 0
-  const runningSegmentLeftPercent = totalCells && totalCells > 0 && runningCellNumber && runningCellNumber > 0
-    ? Math.min(((runningCellNumber - 1) / totalCells) * 100, 100)
-    : completedProgressPercent
-  let executionTimerLabel: string | null = null
-  if (executionMeta && shouldShowExecutionTimer) {
-    if (isExecutionActive) {
-      const startedAt = Date.parse(executionMeta.started_at)
-      if (!Number.isNaN(startedAt)) {
-        executionTimerLabel = formatDurationSeconds((approxServerNowMs - startedAt) / 1000)
-      }
-    } else if (typeof executionMeta.duration_seconds === 'number') {
-      executionTimerLabel = formatDurationSeconds(executionMeta.duration_seconds)
-    }
-  }
+  const cell = executionMeta?.run_id === node.orchestrator_state?.run_id ? executionMeta?.current_cell : null
+  const cellWidth = cell?.total_cells ? 100 / cell.total_cells : 0
+  const completedWidth = Math.min(100, Math.max(0, (cell?.cell_number ?? 1) - 1) * cellWidth)
 
   if (data.draft) return <NotebookDraftCard data={data} selected={selected} />
 
@@ -983,24 +942,12 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
         </div>
         {node.ui?.frozen ? <div className="rf-node-freeze-pill">Frozen</div> : null}
         {hasBlockingValidationIssues ? <div className="rf-node-issue-pill" title={validationSummary}>{blockingValidationIssues.length} error{blockingValidationIssues.length === 1 ? '' : 's'}</div> : null}
-        {executionTimerLabel ? <div className={`rf-node-timer ${isExecutionActive ? 'running' : 'complete'}`} title={isExecutionActive ? 'Current orchestrated run time' : 'Most recent orchestrated run time'}>{executionTimerLabel}</div> : null}
-        {shouldShowExecutionProgress ? (
+        {isExecutionActive ? <ExecutionTimer startedAt={node.orchestrator_state?.started_at} clockOffsetMs={data.serverNowMs - data.serverNowClientAnchorMs} className="rf-node-timer running" />
+          : !isExecutionQueued && previousDuration != null && <span className="rf-node-timer complete" title="Last successful execution time">{formatDurationSeconds(previousDuration)}</span>}
+        {isExecutionActive ? (
           <div className="rf-node-progress-track" aria-hidden="true">
-            <div
-              className="rf-node-progress"
-              style={{
-                width: `${completedProgressPercent}%`,
-              }}
-            />
-            {isExecutionActive && runningSegmentPercent > 0 ? (
-              <div
-                className="rf-node-progress-current"
-                style={{
-                  left: `${runningSegmentLeftPercent}%`,
-                  width: `${runningSegmentPercent}%`,
-                }}
-              />
-            ) : null}
+            <div className="rf-node-progress" style={{ width: `${completedWidth}%` }} />
+            {cellWidth > 0 && <div className="rf-node-progress-current" style={{ left: `${completedWidth}%`, width: `${cellWidth}%` }} />}
           </div>
         ) : null}
       </div>
@@ -1020,7 +967,8 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
         <div className="rf-actions">
           {!NON_RUNNABLE_NODE_KINDS.has(node.kind) ? (
             <div className="round-action-group" ref={menuRef}>
-              <button className={`round-node-action play ${playButtonIsExecuting ? 'is-running' : playButtonNeedsAttention ? 'needs-run' : 'is-ready'}`} onClick={(event) => {
+              {isExecutionActive || isExecutionQueued ? <ExecutionCancelButton node={node} onCancel={data.onCancelExecution} /> :
+              <button className={`round-node-action play ${playButtonNeedsAttention ? 'needs-run' : 'is-ready'}`} onClick={(event) => {
                 event.stopPropagation()
                 setRunMenuOpen(false)
                 onRunNode(node.id, 'run_stale', 'node')
@@ -1029,8 +977,8 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
                 event.stopPropagation()
                 setEditorMenuOpen(false)
                 setRunMenuOpen((current) => !current)
-              }} aria-label="Run notebook"><Play width={20} height={20} /></button>
-              {runMenuOpen ? (
+              }} aria-label="Run notebook"><Play width={20} height={20} /></button>}
+              {runMenuOpen && !isExecutionActive && !isExecutionQueued ? (
                 <div className="split-menu run-menu" onClick={(event) => event.stopPropagation()}>
                   <button className="secondary menu-item success-text" onClick={() => {
                     setRunMenuOpen(false)
@@ -1142,7 +1090,7 @@ function fixedNodeHeight(node: NodeRecord, layoutHeight: number | undefined): nu
   return undefined
 }
 
-export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs = Date.now(), serverNowClientAnchorMs = Date.now(), selectedNodeIds, selectedEdgeIds, activeRunNodeId = null, queuedRunNodeIds = [], completedRunNodeIds = [], activeEditorNodeIds = [], onConnect, onEdgesChange, onSelectionChange, onNodeSelect, onEdgeSelect, onNodeContextMenu, onSelectionContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAreaNode, onOpenEditor, onOpenDashboard, onKillEditor, onRunNode, onOpenArtifacts, onOpenAssets, onCanvasInteract, onCanvasClear, onNodesMove, onNodeResize, onNodesDelete, draggedBlock, onBlockDrop, onViewportChange, dashboardPseudoLinks = [], selectedDashboardId = null, selectedDashboardSourceNodeIds = [], onToggleDashboardSource = () => undefined, nodeNoticeSeverityById = {}, hoveredNoticeNodeId = null, focusedNotice = null, focusedOutputPort = null }: GraphCanvasProps) {
+export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs = Date.now(), serverNowClientAnchorMs = Date.now(), selectedNodeIds, selectedEdgeIds, activeEditorNodeIds = [], onConnect, onEdgesChange, onSelectionChange, onNodeSelect, onEdgeSelect, onNodeContextMenu, onSelectionContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAreaNode, onOpenEditor, onOpenDashboard, onKillEditor, onRunNode, onCancelExecution, onOpenArtifacts, onOpenAssets, onCanvasInteract, onCanvasClear, onNodesMove, onNodeResize, onNodesDelete, draggedBlock, onBlockDrop, onViewportChange, dashboardPseudoLinks = [], selectedDashboardId = null, selectedDashboardSourceNodeIds = [], onToggleDashboardSource = () => undefined, nodeNoticeSeverityById = {}, hoveredNoticeNodeId = null, focusedNotice = null, focusedOutputPort = null }: GraphCanvasProps) {
   const { screenToFlowPosition, setCenter, setViewport, getNode } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
   const store = useStoreApi()
@@ -1315,9 +1263,6 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
           snapshot,
           serverNowMs,
           serverNowClientAnchorMs,
-          activeRunNodeId: activeRunNodeId ?? null,
-          queuedRunNodeIds: queuedRunNodeIds ?? [],
-          completedRunNodeIds: completedRunNodeIds ?? [],
           activeEditorNodeIds,
           onSelect: onNodeSelect,
           onNodeContextMenu,
@@ -1329,6 +1274,7 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
           onOpenDashboard,
           onKillEditor,
           onRunNode,
+          onCancelExecution,
           onOpenArtifacts,
           onOpenAssets,
           selectedDashboardId,
@@ -1357,7 +1303,7 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
         zIndex: node.kind === 'area' ? -1 : menuOpenNodeId === node.id ? 200 : 0,
       }
     })
-  }, [snapshot, notebookDrafts, onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs, serverNowClientAnchorMs, selectedNodeIds, activeRunNodeId, queuedRunNodeIds, completedRunNodeIds, activeEditorNodeIds, onNodeContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAreaNode, onKillEditor, onNodeResize, onNodeSelect, onOpenArtifacts, onOpenAssets, onOpenDashboard, onOpenEditor, onRunNode, onToggleDashboardSource, selectedDashboardId, selectedDashboardSourceNodeIds, selectedDashboardPseudoEdgeNotebookIds, selectedDashboardPseudoEdgeDashboardIds, nodeDimensions, organizerGhostByNodeId, connectionIntent, pendingLayoutVersion, menuOpenNodeId, nodeNoticeSeverityById, hoveredNoticeNodeId])
+  }, [snapshot, notebookDrafts, onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs, serverNowClientAnchorMs, selectedNodeIds, activeEditorNodeIds, onNodeContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAreaNode, onKillEditor, onNodeResize, onNodeSelect, onOpenArtifacts, onOpenAssets, onOpenDashboard, onOpenEditor, onRunNode, onCancelExecution, onToggleDashboardSource, selectedDashboardId, selectedDashboardSourceNodeIds, selectedDashboardPseudoEdgeNotebookIds, selectedDashboardPseudoEdgeDashboardIds, nodeDimensions, organizerGhostByNodeId, connectionIntent, pendingLayoutVersion, menuOpenNodeId, nodeNoticeSeverityById, hoveredNoticeNodeId])
 
   useEffect(() => {
     const currentNodeIds = new Set(snapshot.graph.nodes.map((node) => node.id))

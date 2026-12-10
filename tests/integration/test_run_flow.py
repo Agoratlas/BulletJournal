@@ -1209,7 +1209,7 @@ if __name__ == '__main__':
         thread.start()
 
         for _ in range(40):
-            if container.run_service._active_run is not None:
+            if container.run_service.has_active_run():
                 break
             time.sleep(0.1)
         else:
@@ -1312,7 +1312,7 @@ if __name__ == '__main__':
         thread.start()
 
         for _ in range(40):
-            if container.run_service._active_run is not None:
+            if container.run_service.has_active_run():
                 break
             time.sleep(0.1)
         else:
@@ -1410,7 +1410,7 @@ if __name__ == '__main__':
     assert second_run.json()['status'] == 'noop'
 
 
-def test_run_stale_succeeds_while_edit_session_for_same_node_is_open(tmp_path) -> None:
+def test_managed_run_requires_closing_same_notebook_editor(tmp_path) -> None:
     project_root = init_project_root(tmp_path / 'project').root
     app = create_app(project_path=project_root)
     notebook_source = (
@@ -1470,12 +1470,11 @@ if __name__ == '__main__':
             '/api/v1/nodes/sample_node/run',
             json={'mode': 'run_stale', 'action': 'use_stale'},
         )
-        assert managed_run.status_code == 200
-        assert managed_run.json()['status'] == 'running'
+        assert managed_run.status_code == 409
+        assert 'open editor' in managed_run.json()['detail']
+        assert client.post(f'/api/v1/sessions/{edit_run.json()["session_id"]}/stop').status_code == 200
+        managed_run = client.post('/api/v1/nodes/sample_node/run', json={'mode': 'run_stale'})
         wait_for_run_status(client, managed_run.json()['run_id'], 'succeeded')
-
-        snapshot = client.get('/api/v1/project/snapshot').json()
-        assert all(notice['code'] != 'editor_already_open' for notice in snapshot['notices'])
 
 
 def test_failed_run_records_traceback_notice_for_node(tmp_path) -> None:

@@ -86,6 +86,7 @@ export type NodeRecord = {
     started_at: string
     ended_at: string | null
     duration_seconds: number | null
+    last_successful_duration_seconds?: number | null
     total_cells: number | null
     last_completed_cell_number: number | null
     current_cell: {
@@ -102,7 +103,8 @@ export type NodeRecord = {
   orchestrator_state?: {
     node_id: string
     run_id: string
-    status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+    status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'
+    wait_reason?: string | null
     started_at: string | null
     completed_at: string | null
   } | null

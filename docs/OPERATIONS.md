@@ -83,10 +83,27 @@ state; it does not capture a running Python process or external service state.
 - `/controller/*` endpoints should be protected with `BULLETJOURNAL_CONTROLLER_TOKEN`
 - editor sessions are proxied through the main app origin, not exposed as raw localhost URLs
 
+## Managed execution
+
+Run a notebook, a selection, or the pipeline while other notebooks are working. Independent
+notebooks start in submission order as slots become available. A consumer waits for scheduled
+upstream notebooks to finish successfully, including work submitted by a different request.
+An edit can stop an affected worker or make a queued notebook ineligible; other branches continue.
+An artifact pushed before a producer fails remains available, but does not release waiting consumers.
+
+The top-bar counter opens the queue. Hover a row to highlight its notebook, or click the name to
+center it on the canvas. On the canvas or in the queue, click the red stop button to stop a running
+notebook or the blue play button to remove a queued one, then confirm. The toolbar's blue play
+button still submits the pipeline. Close a notebook's Marimo editor before running
+that notebook through the queue. Editors for other notebooks can remain open.
+
+Set `BULLETJOURNAL_MAX_PARALLEL_NOTEBOOKS` in the editor server's environment to a positive
+integer to cap managed subprocesses. Unset means unlimited; `1` runs notebooks sequentially
+and still accepts new submissions. This limit is per project server and excludes Marimo editors.
+
 ## Restart behavior
 
 - managed runs execute in subprocesses
-- one managed run is allowed per project at a time in the MVP
 - queued/running records are marked `aborted_on_restart` when a project is reopened
 - SSE history is in-memory only and is reset on process restart
 
@@ -100,6 +117,4 @@ state; it does not capture a running Python process or external service state.
 
 ## Notes
 
-- one active managed run is allowed per project in the MVP
-- in-flight runs are marked aborted on restart
 - file uploads use raw request bytes plus `X-Filename` header in the current shell UI

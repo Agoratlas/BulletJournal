@@ -22,6 +22,8 @@ class WorkerRunner:
         on_process_started: Callable[[subprocess.Popen], None] | None = None,
         on_progress: Callable[[dict[str, object]], None] | None = None,
     ) -> dict[str, object]:
+        if cancel_event is not None and cancel_event.is_set():
+            return {'status': 'cancelled', 'outputs': []}
         temp_dir.mkdir(parents=True, exist_ok=True)
         manifest_path = temp_dir / f'{manifest.run_id}_{manifest.node_id}.json'
         progress_path = temp_dir / f'{manifest.run_id}_{manifest.node_id}.progress.json'
@@ -74,7 +76,11 @@ class WorkerRunner:
                         pass
                 if cancel_event is not None and cancel_event.is_set():
                     process.terminate()
-                    process.wait(timeout=5)
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
                     cancelled = True
                     break
                 time.sleep(0.1)

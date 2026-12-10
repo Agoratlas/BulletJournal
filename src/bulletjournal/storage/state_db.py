@@ -333,7 +333,16 @@ class StateDB:
             ).fetchone()
         return None if row is None else dict(row)
 
-    def begin_publication(self, *, run_id: str, node_id: str, source_hash: str, graph_version: int) -> dict[str, Any]:
+    def begin_publication(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        source_hash: str,
+        graph_version: int,
+        expected_incarnation_id: str | None = None,
+        expected_generation: int | None = None,
+    ) -> dict[str, Any]:
         publication_id = str(uuid.uuid4())
         with self._connection() as connection:
             incarnation = connection.execute(
@@ -342,6 +351,11 @@ class StateDB:
             ).fetchone()
             if incarnation is None:
                 raise ValueError(f'Node `{node_id}` has no live incarnation.')
+            if expected_incarnation_id is not None and (
+                incarnation['incarnation_id'] != expected_incarnation_id
+                or incarnation['generation'] != expected_generation
+            ):
+                raise ValueError(f'Execution of `{node_id}` was superseded.')
             connection.execute(
                 'INSERT INTO publication_batches '
                 '(publication_id, run_id, incarnation_id, generation, source_hash, graph_version, state, created_at) '
@@ -2136,22 +2150,28 @@ class StateDB:
             }
         records = []
         for row in rows:
-            record = dict(row)
-            target_incarnations = json.loads(str(record.pop('target_incarnations_json') or '{}'))
+            target_incarnations = json.loads(str(row['target_incarnations_json'] or '{}'))
             if any(
                 live_incarnations.get(node_id) != incarnation_id
                 for node_id, incarnation_id in target_incarnations.items()
             ):
                 continue
-            record['target_json'] = json.loads(str(record['target_json']))
-            record['source_snapshot_json'] = json.loads(str(record['source_snapshot_json']))
-            if record['failure_json']:
-                record['failure_json'] = json.loads(str(record['failure_json']))
-            records.append(record)
+            records.append(self._run_record(row))
         return records
 
     def get_run_record(self, run_id: str) -> dict[str, Any] | None:
-        return next((record for record in self.list_run_records() if record['run_id'] == run_id), None)
+        with self._connection() as connection:
+            row = connection.execute('SELECT * FROM run_records WHERE run_id = ?', (run_id,)).fetchone()
+        return self._run_record(row) if row is not None else None
+
+    @staticmethod
+    def _run_record(row: sqlite3.Row) -> dict[str, Any]:
+        record = dict(row)
+        del record['target_incarnations_json']
+        for key in ('target_json', 'source_snapshot_json', 'failure_json'):
+            if record[key] is not None:
+                record[key] = json.loads(record[key])
+        return record
 
     def upsert_orchestrator_execution_meta(
         self,
@@ -2175,14 +2195,17 @@ class StateDB:
                 'INSERT INTO orchestrator_execution_meta '
                 '(node_id, run_id, status, started_at, ended_at, duration_seconds, '
                 'current_cell_json, total_cells, last_completed_cell_number, '
-                'stdout_path, stderr_path, error, updated_at, incarnation_id) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+                'stdout_path, stderr_path, error, updated_at, incarnation_id, last_successful_duration_seconds) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
                 'ON CONFLICT(node_id) DO UPDATE SET '
                 'run_id = excluded.run_id, '
                 'status = excluded.status, '
                 'started_at = excluded.started_at, '
                 'ended_at = excluded.ended_at, '
                 'duration_seconds = excluded.duration_seconds, '
+                'last_successful_duration_seconds = CASE '
+                "WHEN excluded.status = 'succeeded' THEN excluded.duration_seconds "
+                'WHEN incarnation_id IS excluded.incarnation_id THEN last_successful_duration_seconds END, '
                 'current_cell_json = excluded.current_cell_json, '
                 'total_cells = excluded.total_cells, '
                 'last_completed_cell_number = excluded.last_completed_cell_number, '
@@ -2206,6 +2229,7 @@ class StateDB:
                     error,
                     utc_now_iso(),
                     incarnation_id,
+                    duration_seconds if status == 'succeeded' else None,
                 ),
             )
             connection.commit()
@@ -2236,6 +2260,17 @@ class StateDB:
 
     def abort_inflight_runs(self) -> None:
         with self._connection() as connection:
+            # An orphaned subprocess can outlive a crashed server, even when its
+            # original request was withdrawn and another request shared its work.
+            connection.execute(
+                'UPDATE node_incarnations SET generation = generation + 1 WHERE incarnation_id IN '
+                "(SELECT incarnation_id FROM orchestrator_execution_meta WHERE status = 'running')"
+            )
+            connection.execute(
+                "UPDATE orchestrator_execution_meta SET status = 'cancelled', ended_at = ?, updated_at = ? "
+                "WHERE status = 'running'",
+                (utc_now_iso(), utc_now_iso()),
+            )
             connection.execute(
                 'UPDATE run_records SET status = ?, ended_at = ? WHERE status IN (?, ?)',
                 (RunStatus.ABORTED_ON_RESTART.value, utc_now_iso(), RunStatus.QUEUED.value, RunStatus.RUNNING.value),

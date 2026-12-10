@@ -253,8 +253,8 @@ export async function runSelection(nodeIds: string[], action: string | null = nu
   })
 }
 
-export async function cancelRun(runId: string) {
-  return request<Record<string, unknown>>(`/api/v1/runs/${runId}/cancel`, {
+export async function cancelNodeRun(runId: string, nodeId: string) {
+  return request<Record<string, unknown>>(`/api/v1/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/cancel`, {
     method: 'POST',
   })
 }

@@ -538,4 +538,12 @@ MIGRATIONS: list[tuple[str, str | MigrationCallable]] = [
         END;
         """,
     ),
+    (
+        '015_last_successful_duration',
+        """
+        ALTER TABLE orchestrator_execution_meta ADD COLUMN last_successful_duration_seconds REAL;
+        UPDATE orchestrator_execution_meta SET last_successful_duration_seconds = duration_seconds
+        WHERE status = 'succeeded';
+        """,
+    ),
 ]
