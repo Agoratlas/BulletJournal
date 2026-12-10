@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import { createPortal } from 'react-dom'
 
 import { ChevronDown, ChevronUp, ChevronsUpDown, Funnel, Palette } from '../../components/Icons'
+import { DatasetColumnLabel } from '../../components/DatasetAnnotations'
 import type { AssetFilter, AssetFilterKind, AssetHighlight, AssetSort, PreparedTablePayload } from '../../lib/types'
 import {
   buildFilterFromInputs,
@@ -453,7 +454,7 @@ export function PreparedTable({
                   <div className="asset-table-header-cell">
                     <div className="asset-table-header-main">
                       <div className="asset-table-header-label">
-                        <span className="asset-table-column-title" title={column.title}>{column.title}</span>
+                        <DatasetColumnLabel column={column.id} title={column.title} />
                         <span className="asset-table-column-type">{column.data_type}</span>
                       </div>
                       <div className="asset-table-header-actions">

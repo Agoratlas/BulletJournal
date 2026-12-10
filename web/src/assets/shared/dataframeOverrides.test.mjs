@@ -104,14 +104,18 @@ test('DataFrame artifact previews expose the menu without a persistence callback
   assert.equal(tree.props.settingsActive, false)
 })
 
-test('typed dataset artifacts use the table viewer, concrete labels, description, and tabular downloads', (t) => {
+test('typed dataset artifacts use the table viewer, concrete labels, scoped annotations, and tabular downloads', (t) => {
   const originalWindow = globalThis.window
   globalThis.window = {}
   t.after(() => {
     if (originalWindow === undefined) delete globalThis.window
     else globalThis.window = originalWindow
   })
-  const description = { type: 'InstalledTable', primary_key: 'key', columns: { optional: { required: false } }, annotations: { arbitrary: ['provider data'] } }
+  const description = {
+    type: 'InstalledTable', primary_key: 'key',
+    columns: { key: { annotations: { domain: 'column-only' } }, other: { required: false } },
+    annotations: { arbitrary: [{ flag: false, count: 0, absent: null }], selected_text: 'other' },
+  }
   const artifact = {
     node_id: 'notebook', artifact_name: 'dataset', data_type: 'InstalledTable',
     current_version_id: 1, state: 'ready', size_bytes: 12,
@@ -127,14 +131,24 @@ test('typed dataset artifacts use the table viewer, concrete labels, description
     assert.deepEqual(preview.props.asset.definition.table_columns, ['key'])
     assert.ok(all.some((element) => element.props.className === 'artifact-type' && element.props.children === 'InstalledTable'))
     assert.equal(all.find((element) => element.props.className === 'artifact-type').props.style.color, '#4ade80')
-    assert.equal(all.find((element) => element.type === 'pre').props.children, JSON.stringify(description, null, 2))
     const downloads = all.filter((element) => element.type === 'a')
     assert.ok(downloads.some((element) => element.props.children === 'Download Parquet'))
     assert.ok(downloads.some((element) => element.props.href.endsWith('?format=csv')))
     assert.ok(downloads.some((element) => element.props.href.endsWith('?format=xlsx')))
-    const descriptionPanel = all.find((element) => element.props.className === 'artifact-description')
-    assert.ok(descriptionPanel)
-    assert.equal(elements(descriptionPanel).some((element) => element.type === 'p'), false)
+    const sample = renderToStaticMarkup(React.createElement(ArtifactCard, { artifact: {
+      ...artifact, ...metadata, current_version_id: null,
+      preview: { ...artifact.preview, ...metadata.preview, column_names: ['key', 'other'] },
+    } }))
+    assert.match(sample, /aria-label="key, primary key, annotations"/)
+    assert.doesNotMatch(sample, /aria-label="other, annotations"/)
+    assert.match(sample, /<summary>Dataset annotations<\/summary>/)
+    const expectedJson = JSON.stringify(description.annotations, null, 2)
+    assert.ok(sample.includes(renderToStaticMarkup(React.createElement('pre', { className: 'code-block' }, expectedJson))))
+    assert.doesNotMatch(sample, /column-only/)
+  }
+  for (const dataset_description of [undefined, { annotations: {} }]) {
+    const sample = renderToStaticMarkup(React.createElement(ArtifactCard, { artifact: { ...artifact, dataset_description, current_version_id: null } }))
+    assert.doesNotMatch(sample, /Dataset annotations|dataset-column-trigger/)
   }
   const large = elements(ArtifactCard({ artifact: { ...artifact, tabular: true, size_bytes: 100_000_001 } }))
   assert.equal(large.filter((element) => element.type === 'a').length, 1)

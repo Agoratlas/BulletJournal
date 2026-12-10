@@ -2598,18 +2598,19 @@ label span,
   line-height: 1.1;
 }
 
-.artifact-description {
+.dataset-annotations {
   margin: 12px 0;
 }
 
-.artifact-description summary {
+.dataset-annotations summary {
   cursor: pointer;
 }
 
-.artifact-description pre {
+.dataset-annotations > pre {
   max-height: 360px;
   overflow: auto;
-  font-size: 12px;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
 }
 
 .port-type-dot {
@@ -3160,14 +3161,10 @@ label span,
 .artifact-identifier,
 .artifact-type {
   font-family: var(--mono);
-}
-
-.artifact-identifier {
   font-size: 15px;
 }
 
 .artifact-type {
-  font-size: 11px;
   color: var(--muted);
 }
 
@@ -6249,6 +6246,73 @@ button.asset-panel-action-button {
 
 .asset-table-column-title {
   color: var(--ink);
+}
+
+.preview-table thead th:has(.dataset-primary-key) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel-2));
+}
+
+.dataset-column-label {
+  min-width: 0;
+}
+
+.dataset-column-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 0;
+  border-radius: 2px;
+  color: var(--accent);
+  background: transparent;
+  text-align: left;
+  cursor: help;
+}
+
+.dataset-column-trigger:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.dataset-annotation-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.dataset-column-tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 8px));
+  max-height: 45vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-strong);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: normal;
+  white-space: normal;
+}
+
+.dataset-column-tooltip strong,
+.dataset-key-caption {
+  display: block;
+}
+
+.dataset-key-caption {
+  color: var(--accent);
+}
+
+.dataset-column-tooltip > pre {
+  margin-top: 6px;
 }
 
 .asset-table-column-type {

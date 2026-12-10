@@ -4,6 +4,7 @@ import { typeColor } from '../lib/typeColors'
 import { formatBytes, formatTimestamp, formatType } from '../lib/helpers'
 import { DATAFRAME_CSV_DOWNLOAD_MAX_BYTES, artifactEndpoint } from '../lib/appHelpers'
 import { ArtifactPreviewPanel } from './ArtifactPreview'
+import { DatasetAnnotations, DatasetDescriptionContext } from './DatasetAnnotations'
 import { Download } from './Icons'
 import { DataFrameAssetPanel } from '../assets/panels/DataFrameAssetPanel'
 import { prepareArtifactDataFrame } from '../lib/api'
@@ -88,29 +89,26 @@ export function ArtifactCard({ artifact, typeCatalog }: { artifact: ArtifactReco
           )}
         </div>
       </div>
-      {dataFrameAsset ? (
-        <DataFrameAssetPanel
-          nodeId={artifact.node_id}
-          asset={dataFrameAsset}
-          viewerMode="notebook"
-          panelInfo={{
-            panelId: `${artifact.node_id}/${artifact.artifact_name}`,
-            assetName: artifact.artifact_name,
-            assetTitle: null,
-            createdLabel: formatTimestamp(artifact.created_at),
-            runtimeType: 'dataframe',
-          }}
-          persistedState={null}
-          prepare={prepareArtifactDataFrame}
-          frameVariant="inline"
-        />
-      ) : <ArtifactPreviewPanel preview={artifact.preview} imageSrc={imageSrc} />}
-      {description ? (
-        <details className="artifact-description">
-          <summary>Dataset description</summary>
-          <pre>{JSON.stringify(description, null, 2)}</pre>
-        </details>
-      ) : null}
+      <DatasetDescriptionContext.Provider value={description ?? null}>
+        {dataFrameAsset ? (
+          <DataFrameAssetPanel
+            nodeId={artifact.node_id}
+            asset={dataFrameAsset}
+            viewerMode="notebook"
+            panelInfo={{
+              panelId: `${artifact.node_id}/${artifact.artifact_name}`,
+              assetName: artifact.artifact_name,
+              assetTitle: null,
+              createdLabel: formatTimestamp(artifact.created_at),
+              runtimeType: 'dataframe',
+            }}
+            persistedState={null}
+            prepare={prepareArtifactDataFrame}
+            frameVariant="inline"
+          />
+        ) : <ArtifactPreviewPanel preview={artifact.preview} imageSrc={imageSrc} />}
+      </DatasetDescriptionContext.Provider>
+      <DatasetAnnotations annotations={description?.annotations} />
       <div className="artifact-meta-grid">
         <span>Created: {formatTimestamp(artifact.created_at)}</span>
         <span>Size: {formatBytes(artifact.size_bytes)}</span>

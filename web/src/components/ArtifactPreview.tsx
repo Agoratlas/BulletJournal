@@ -1,5 +1,6 @@
 import type { ArtifactPreview } from '../lib/types'
 import { formatBytes } from '../lib/helpers'
+import { DatasetColumnLabel } from './DatasetAnnotations'
 
 type ArtifactPreviewProps = {
   preview: ArtifactPreview | null
@@ -53,7 +54,7 @@ export function ArtifactPreviewPanel({ preview, imageSrc = null }: ArtifactPrevi
             <thead>
               <tr>
                 {preview.column_names.map((column) => (
-                  <th key={column}>{column}</th>
+                  <th key={column}><DatasetColumnLabel column={column} /></th>
                 ))}
               </tr>
             </thead>

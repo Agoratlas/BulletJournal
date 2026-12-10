@@ -134,10 +134,16 @@ export type LayoutRecord = {
   h: number
 }
 
+export type DatasetDescription = {
+  primary_key?: string | null
+  columns?: Record<string, { annotations?: Record<string, unknown> }>
+  annotations?: Record<string, unknown>
+}
+
 export type ArtifactPreview =
   | { kind: 'empty' }
   | { kind: 'simple'; repr: string; truncated?: boolean; compact_repr?: string }
-  | { kind: 'dataframe'; rows: number; columns: number; column_names: string[]; sample: Array<Record<string, unknown>>; tabular?: boolean; data_type?: string; description?: Record<string, unknown> }
+  | { kind: 'dataframe'; rows: number; columns: number; column_names: string[]; sample: Array<Record<string, unknown>>; tabular?: boolean; data_type?: string; description?: DatasetDescription }
   | { kind: 'series'; rows: number; sample: unknown[] }
   | { kind: 'graph'; directed: boolean; node_count: number; edge_count: number }
   | { kind: 'file'; filename?: string; size_bytes?: number; extension?: string | null; mime_type?: string | null; image_inline?: boolean; original_filename?: string }
@@ -173,7 +179,7 @@ export type ArtifactRecord = {
   preview: ArtifactPreview | null
   capabilities?: string[]
   tabular?: boolean
-  dataset_description?: Record<string, unknown> | null
+  dataset_description?: DatasetDescription | null
 }
 
 export type AssetObjectRecord = {
