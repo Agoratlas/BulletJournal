@@ -2695,6 +2695,10 @@ function App() {
           graphMutationInFlightRef.current = []
           syncGraphMutationOptimisticState(currentCommittedSnapshot(committedSnapshot))
           processDeferredGraphUpdatedEvent()
+          // Graph patches omit artifact heads, including newly declared pending outputs.
+          if (deletedNodeIds.size || operations.some((operation) => operation.type === 'add_notebook_node' || operation.type === 'add_pipeline_template')) {
+            scheduleSnapshotRefresh()
+          }
           const historyEntries = batch
             .map((mutation) => {
               if (!mutation.history) {
@@ -4568,6 +4572,7 @@ function App() {
             setSnapshotData(queryClient, committed, (current) => applyGraphPatchResponse(current, response))
           }
         }
+        scheduleSnapshotRefresh()
         success = true
       } catch (err) {
         reportClientError('graph-history', 'history_restore_failed', err instanceof Error ? err.message : 'Undo failed.')
@@ -4602,9 +4607,11 @@ function App() {
           }
           const committed = currentCommittedSnapshot()
           if (committed) {
-            setSnapshotData(queryClient, committed, (current) => applyGraphPatchResponse(current, response))
+            const nodeId = mutation?.node_id ?? deletion.node_id
+            setSnapshotData(queryClient, committed, (current) => applyGraphPatchResponse(current, response, [{ type: 'delete_node', node_id: nodeId }]))
           }
         }
+        scheduleSnapshotRefresh()
         nextEntry = { ...entry, deletion: nextDeletion }
         success = true
       } catch (err) {

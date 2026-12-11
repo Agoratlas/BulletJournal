@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { artifactFor, artifactsForRenamedNodes, dependencyNodeIds, inputSourcePath, inputsForNode, outputsForNode, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers.ts'
+import { artifactCounts, artifactFor, artifactsAfterGraphOperations, dependencyNodeIds, globalArtifactCounts, inputSourcePath, inputsForNode, outputsForNode, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers.ts'
+
+test('deleting and recreating a notebook cannot reuse its ready artifact', () => {
+  const ready = { node_id: 'report', artifact_name: 'table', current_version_id: 7, state: 'ready' }
+  const other = { ...ready, node_id: 'other' }
+  const deleted = artifactsAfterGraphOperations([ready, other], [{ type: 'delete_node', node_id: 'report' }])
+  assert.deepEqual(globalArtifactCounts({ artifacts: deleted }), { ready: 1, stale: 0, pending: 0 })
+
+  const artifacts = artifactsAfterGraphOperations(deleted, [{ type: 'add_notebook_node', node_id: 'report', template_ref: 'example/report' }])
+  assert.equal(artifactFor({ artifacts }, 'report', 'table'), undefined)
+  assert.equal(artifactCounts({ artifacts }, 'report').ready, 0)
+  assert.equal(artifactFor({ artifacts }, 'other', 'table'), other)
+})
 
 test('organizer type and display-name changes retain lane identity; removed keys do not', () => {
   const previous = [{ key: 'kept', name: 'Before', data_type: 'int' }, { key: 'gone', name: 'Removed', data_type: 'str' }]
@@ -28,7 +40,7 @@ test('a committed node rename keeps its constant artifact and preview under the 
     preview: { kind: 'simple', repr: '"hello"' },
   }
   const unrelated = { node_id: 'other', artifact_name: 'value', preview: { kind: 'empty' } }
-  const artifacts = artifactsForRenamedNodes(
+  const artifacts = artifactsAfterGraphOperations(
     [original, unrelated],
     [{ type: 'rename_node', node_id: 'old_constant', new_node_id: 'new_constant', title: 'New constant' }],
   )

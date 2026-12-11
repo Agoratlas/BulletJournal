@@ -102,15 +102,63 @@ export function artifactFor(snapshot: ProjectSnapshot, nodeId: string, artifactN
   )
 }
 
-export function artifactsForRenamedNodes(artifacts: ArtifactRecord[], operations: GraphPatchOperation[]): ArtifactRecord[] {
-  return operations.reduce((current, operation) => {
-    if (operation.type !== 'rename_node') {
-      return current
+export function artifactsAfterGraphOperations(artifacts: ArtifactRecord[], operations: GraphPatchOperation[]): ArtifactRecord[] {
+  for (const operation of operations) {
+    if (operation.type === 'delete_node') {
+      artifacts = artifacts.filter((artifact) => artifact.node_id !== operation.node_id)
+      continue
     }
-    return current.map((artifact) => artifact.node_id === operation.node_id
-      ? { ...artifact, node_id: operation.new_node_id }
-      : artifact)
-  }, artifacts)
+    if (operation.type === 'rename_node') {
+      artifacts = artifacts.map((artifact) => artifact.node_id === operation.node_id
+        ? { ...artifact, node_id: operation.new_node_id }
+        : artifact)
+      continue
+    }
+    if (
+      operation.type !== 'add_constant_node'
+      || operation.value === undefined
+      || operation.data_type === 'file'
+      || operation.data_type === 'pandas.DataFrame'
+    ) {
+      continue
+    }
+    const repr = JSON.stringify(operation.value)
+    if (repr === undefined) {
+      continue
+    }
+    const artifactName = operation.ui?.artifact_name ?? 'value'
+    artifacts = [
+      ...artifacts.filter((artifact) => artifact.node_id !== operation.node_id || artifact.artifact_name !== artifactName),
+      {
+        node_id: operation.node_id,
+        artifact_name: artifactName,
+        current_version_id: null,
+        state: 'ready',
+        role: 'output',
+        artifact_hash: null,
+        source_hash: null,
+        upstream_code_hash: null,
+        upstream_data_hash: null,
+        run_id: null,
+        lineage_mode: null,
+        override_kind: null,
+        override_source_version_id: null,
+        created_at: null,
+        warnings: [],
+        storage_kind: 'json',
+        data_type: operation.data_type,
+        size_bytes: null,
+        extension: '.json',
+        mime_type: 'application/json',
+        preview: {
+          kind: 'simple',
+          repr,
+          ...(operation.data_type === 'list' || operation.data_type === 'dict' ? { compact_repr: repr } : {}),
+        },
+      },
+    ]
+  }
+  return artifacts
 }
 
 export function artifactIsEmpty(artifact: ArtifactRecord | null | undefined): boolean {

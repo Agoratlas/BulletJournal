@@ -1,6 +1,6 @@
 import { appUrl } from './api'
 import { NOTE_SIZE } from './note'
-import { GRID_SIZE, artifactsForRenamedNodes, dependencyNodeIds, inputBindingSource, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers'
+import { GRID_SIZE, artifactsAfterGraphOperations, dependencyNodeIds, inputBindingSource, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers'
 import type { ArtifactRecord, DashboardRecord, GraphPatchOperation, GraphPatchResponse, LayoutRecord, NodeRecord, ProjectSnapshot, TemplateRecord } from './types'
 import type { AppNotice, ConstantValueType, GraphMutationPlan, OptimisticGraphState, PaletteEntry, PortActionMenuState, SnapshotLike } from '../appTypes'
 
@@ -400,52 +400,7 @@ export function applyGraphPatchResponse(
   const deletedNodeIds = new Set(operations.filter((operation) => operation.type === 'delete_node').map((operation) => operation.node_id))
   next.notices = next.notices.filter((notice) => !notice.node_id || !deletedNodeIds.has(notice.node_id))
   next.validation_issues = next.validation_issues.filter((issue) => !issue.node_id || !deletedNodeIds.has(issue.node_id))
-  next.artifacts = artifactsForRenamedNodes(next.artifacts, operations)
-  for (const operation of operations) {
-    if (
-      operation.type !== 'add_constant_node'
-      || operation.value === undefined
-      || operation.data_type === 'file'
-      || operation.data_type === 'pandas.DataFrame'
-    ) {
-      continue
-    }
-    const repr = JSON.stringify(operation.value)
-    if (repr === undefined) {
-      continue
-    }
-    const artifactName = operation.ui?.artifact_name ?? 'value'
-    next.artifacts = [
-      ...next.artifacts.filter((artifact) => artifact.node_id !== operation.node_id || artifact.artifact_name !== artifactName),
-      {
-        node_id: operation.node_id,
-        artifact_name: artifactName,
-        current_version_id: null,
-        state: 'ready',
-        role: 'output',
-        artifact_hash: null,
-        source_hash: null,
-        upstream_code_hash: null,
-        upstream_data_hash: null,
-        run_id: null,
-        lineage_mode: null,
-        override_kind: null,
-        override_source_version_id: null,
-        created_at: null,
-        warnings: [],
-        storage_kind: 'json',
-        data_type: operation.data_type,
-        size_bytes: null,
-        extension: '.json',
-        mime_type: 'application/json',
-        preview: {
-          kind: 'simple',
-          repr,
-          ...(operation.data_type === 'list' || operation.data_type === 'dict' ? { compact_repr: repr } : {}),
-        },
-      },
-    ]
-  }
+  next.artifacts = artifactsAfterGraphOperations(next.artifacts, operations)
   return next
 }
 
