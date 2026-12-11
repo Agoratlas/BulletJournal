@@ -1,3 +1,5 @@
+import type { NoteContent } from './note'
+
 export type ArtifactState = 'ready' | 'stale' | 'pending'
 export type NodeState = 'ready' | 'stale' | 'pending' | 'idle' | 'error' | 'running' | 'queued' | 'mixed'
 export type NoticeSeverity = 'error' | 'warning'
@@ -46,12 +48,12 @@ export type TemplateRef = {
 export type NodeRecord = {
   id: string
   incarnation_id?: string
-  kind: 'notebook' | 'constant' | 'organizer' | 'area' | 'dashboard'
+  kind: 'notebook' | 'constant' | 'organizer' | 'area' | 'note' | 'dashboard'
   title: string
   path?: string | null
   template?: TemplateRef | null
   template_status?: 'template' | 'modified' | null
-  ui?: {
+  ui?: Partial<NoteContent> & {
     artifact_name?: string
     data_type?: string
     frozen?: boolean
@@ -484,7 +486,7 @@ export type TemplateRecord = {
         template_ref: string
         title?: never
       } | {
-        kind: 'constant' | 'organizer' | 'area' | 'dashboard'
+        kind: 'constant' | 'organizer' | 'area' | 'note' | 'dashboard'
         title: string
         template_ref?: never
       }) & {
@@ -496,7 +498,7 @@ export type TemplateRecord = {
           sources?: DashboardSourceRecord[]
           panels?: DashboardPanelRecord[]
         }
-        ui?: {
+        ui?: Partial<NoteContent> & {
           artifact_name?: string
           data_type?: string
           organizer_ports?: Array<{
@@ -566,6 +568,8 @@ export type GraphPatchResponse = {
 export type ProjectOpenResponse = ProjectSnapshot
 
 export type GraphPatchOperation =
+  | ({ type: 'add_note_node'; node_id: string; title?: string; x?: number; y?: number; w?: number; h?: number } & Partial<NoteContent>)
+  | ({ type: 'update_note_node'; node_id: string } & NoteContent)
   | { type: 'add_notebook_node'; node_id: string; title: string; x?: number; y?: number; w?: number; h?: number; template_ref?: string; source_text?: string; inputs?: Array<{ name: string; data_type: string; description: string; default_to_none: boolean }>; ui?: { frozen?: boolean } }
   | { type: 'add_constant_node'; node_id: string; title?: string; data_type: string; value?: unknown; value_json?: string; ui?: { artifact_name?: string; data_type?: string; frozen?: boolean }; x?: number; y?: number; w?: number; h?: number }
   | { type: 'add_organizer_node'; node_id: string; title?: string; ui?: { frozen?: boolean; organizer_ports?: Array<{ key: string; name: string; data_type: string }> }; x?: number; y?: number; w?: number; h?: number }

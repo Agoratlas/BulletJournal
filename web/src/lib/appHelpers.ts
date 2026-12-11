@@ -1,4 +1,5 @@
 import { appUrl } from './api'
+import { NOTE_SIZE } from './note'
 import { GRID_SIZE, artifactsForRenamedNodes, dependencyNodeIds, inputBindingSource, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers'
 import type { ArtifactRecord, DashboardRecord, GraphPatchOperation, GraphPatchResponse, LayoutRecord, NodeRecord, ProjectSnapshot, TemplateRecord } from './types'
 import type { AppNotice, ConstantValueType, GraphMutationPlan, OptimisticGraphState, PaletteEntry, PortActionMenuState, SnapshotLike } from '../appTypes'
@@ -21,7 +22,7 @@ export function blockCreateMode(entry: PaletteEntry): 'notebook' | 'constant' | 
   if (entry.kind === 'constant') {
     return 'constant'
   }
-  if (entry.kind === 'organizer' || entry.kind === 'area') {
+  if (entry.kind === 'organizer' || entry.kind === 'area' || entry.kind === 'note') {
     return null
   }
   return 'notebook'
@@ -605,7 +606,16 @@ export function applyOptimisticDashboardSources(
   }
 }
 
-export function applyOptimisticGraphOperations(snapshot: ProjectSnapshot, operations: Array<Record<string, unknown>>): OptimisticGraphState | null {
+const addedNodeDefaults = {
+  add_constant_node: { kind: 'constant', title: 'Constant', w: 360, h: 120 },
+  add_organizer_node: { kind: 'organizer', title: 'Organizer', w: 160, h: 140 },
+  add_area_node: { kind: 'area', title: 'Area', w: 480, h: 280 },
+  add_note_node: { kind: 'note', title: 'Note', w: NOTE_SIZE, h: NOTE_SIZE },
+  add_dashboard_node: { kind: 'dashboard', title: null, w: 240, h: 120 },
+  add_notebook_node: { kind: 'notebook', title: null, w: 360, h: 220 },
+} as const
+
+export function applyOptimisticGraphOperations(snapshot: ProjectSnapshot, operations: GraphPatchOperation[]): OptimisticGraphState | null {
   const next = cloneSnapshot(snapshot)
   let changed = false
   let clearSelection = false
@@ -616,22 +626,15 @@ export function applyOptimisticGraphOperations(snapshot: ProjectSnapshot, operat
     if (type === 'add_pipeline_template') {
       continue
     }
-    if (type === 'add_notebook_node' || type === 'add_constant_node' || type === 'add_organizer_node' || type === 'add_area_node' || type === 'add_dashboard_node') {
+    if (type === 'add_notebook_node' || type === 'add_constant_node' || type === 'add_organizer_node' || type === 'add_area_node' || type === 'add_note_node' || type === 'add_dashboard_node') {
       const nodeId = String(operation.node_id)
       if (!next.graph.nodes.some((node) => node.id === nodeId)) {
-        const kind = type === 'add_constant_node'
-          ? 'constant'
-          : type === 'add_organizer_node'
-              ? 'organizer'
-            : type === 'add_area_node'
-              ? 'area'
-            : type === 'add_dashboard_node'
-              ? 'dashboard'
-            : 'notebook'
+        const defaults = addedNodeDefaults[type]
+        const kind = defaults.kind
         next.graph.nodes.push({
           id: nodeId,
           kind,
-          title: String(operation.title ?? (kind === 'constant' ? 'Constant' : kind === 'organizer' ? 'Organizer' : kind === 'area' ? 'Area' : nodeId)),
+          title: operation.title ?? defaults.title ?? nodeId,
           path: kind === 'notebook' ? `${nodeId}.py` : null,
           template: null,
           template_status: null,
@@ -659,6 +662,8 @@ export function applyOptimisticGraphOperations(snapshot: ProjectSnapshot, operat
                   area_color: String((operation.ui as { area_color?: unknown } | undefined)?.area_color ?? 'blue'),
                   area_filled: Boolean((operation.ui as { area_filled?: unknown } | undefined)?.area_filled ?? true),
                 }
+              : type === 'add_note_node'
+                ? { text: operation.text ?? '', color: operation.color ?? 'yellow' }
               : type === 'add_dashboard_node'
                 ? {
                   source_count: Number((operation.ui as { source_count?: unknown } | undefined)?.source_count ?? 0),
@@ -683,8 +688,8 @@ export function applyOptimisticGraphOperations(snapshot: ProjectSnapshot, operat
           node_id: nodeId,
           x: Number(operation.x ?? 80),
           y: Number(operation.y ?? 80),
-          w: Number(operation.w ?? (type === 'add_organizer_node' ? 160 : type === 'add_area_node' ? 480 : type === 'add_dashboard_node' ? 240 : 360)),
-          h: Number(operation.h ?? (type === 'add_constant_node' ? 120 : type === 'add_organizer_node' ? 140 : type === 'add_area_node' ? 280 : type === 'add_dashboard_node' ? 120 : 220)),
+          w: operation.w ?? defaults.w,
+          h: operation.h ?? defaults.h,
         })
         changed = true
       }
@@ -832,6 +837,13 @@ export function applyOptimisticGraphOperations(snapshot: ProjectSnapshot, operat
             return true
           })
         }
+        changed = true
+      }
+    }
+    if (type === 'update_note_node') {
+      const node = next.graph.nodes.find((entry) => entry.id === operation.node_id && entry.kind === 'note')
+      if (node) {
+        node.ui = { ...node.ui, text: operation.text, color: operation.color }
         changed = true
       }
     }

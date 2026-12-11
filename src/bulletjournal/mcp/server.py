@@ -11,50 +11,13 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from bulletjournal.api.schemas import (
-    AddAreaNodeOperation,
-    AddConstantNodeOperation,
-    AddDashboardNodeOperation,
-    AddEdgeOperation,
-    AddNotebookNodeOperation,
-    AddOrganizerNodeOperation,
-    AddPipelineTemplateOperation,
-    DashboardPanelInput,
-    DashboardSourceInput,
-    DeleteNodeOperation,
-    RemoveEdgeOperation,
-    RenameNodeOperation,
-    UpdateAreaStyleOperation,
-    UpdateConstantNodeOperation,
-    UpdateNodeFrozenOperation,
-    UpdateNodeLayoutOperation,
-    UpdateNodeTitleOperation,
-    UpdateOrganizerPortsOperation,
-)
+from bulletjournal.api.schemas import DashboardPanelInput, DashboardSourceInput, GraphOperation
 from bulletjournal.config import ServerConfig, mcp_bearer_token_from_env
 from bulletjournal.mcp.auth import is_controller_request, is_loopback_host, validate_local_request
 from bulletjournal.mcp.errors import map_error, tool_error
 from bulletjournal.services.graph_service import GRID_SIZE
 
-McpGraphOperation = Annotated[
-    AddNotebookNodeOperation
-    | AddPipelineTemplateOperation
-    | AddConstantNodeOperation
-    | AddOrganizerNodeOperation
-    | AddAreaNodeOperation
-    | AddDashboardNodeOperation
-    | AddEdgeOperation
-    | RemoveEdgeOperation
-    | UpdateNodeLayoutOperation
-    | UpdateNodeTitleOperation
-    | RenameNodeOperation
-    | UpdateConstantNodeOperation
-    | UpdateOrganizerPortsOperation
-    | UpdateAreaStyleOperation
-    | DeleteNodeOperation
-    | UpdateNodeFrozenOperation,
-    Field(discriminator='type'),
-]
+McpGraphOperation = GraphOperation
 McpTemplateKind = Literal['notebook', 'pipeline']
 McpProjectStateSection = Literal['summary', 'graph', 'validation', 'notices', 'recent_runs']
 McpRunTarget = Literal['node', 'selection', 'all_stale']
@@ -192,12 +155,12 @@ def create_mcp_app(container: Any, server_config: ServerConfig):
         description=(
             'Apply an atomic ordered graph-edit batch. Read `get_project_state` first and use its current '
             '`graph_version` as `expected_graph_version`. Supported operations are: create `add_notebook_node`, '
-            '`add_constant_node`, `add_organizer_node`, `add_area_node`, or '
+            '`add_constant_node`, `add_organizer_node`, `add_note_node`, `add_area_node`, or '
             '`add_dashboard_node`; instantiate `add_pipeline_template`; connect `add_edge` or disconnect '
-            '`remove_edge`; move `update_node_layout` (x/y required); resize only an area with '
+            '`remove_edge`; move `update_node_layout` (x/y required); resize an area or note with '
             '`update_node_layout` (include w and/or h; omit w/h to retain size); '
             'change a title with `update_node_title`; change an ID and title together with `rename_node`; '
-            'update `update_organizer_ports`, `update_area_style`, `update_constant_node`, or '
+            'update `update_organizer_ports`, `update_area_style`, `update_note_node`, `update_constant_node`, or '
             '`update_node_frozen`; and remove a block with `delete_node`. `delete_node` creates a restorable '
             'tombstone. Pipeline templates can create their complete graph in one operation. '
             'Read `get_project_state` first and pass its `graph_version`; use a new nonblank `request_id` for '
@@ -215,7 +178,7 @@ def create_mcp_app(container: Any, server_config: ServerConfig):
             return tool_error('invalid_argument', 'request_id is required.')
         if not operations:
             return tool_error('invalid_argument', 'At least one graph operation is required.')
-        resize_error = _validate_area_only_resizes(container.graph_service, operations)
+        resize_error = _validate_resizes(container.graph_service, operations)
         if resize_error is not None:
             return tool_error('invalid_argument', resize_error)
         return await invoke(
@@ -525,21 +488,23 @@ def create_mcp_app(container: Any, server_config: ServerConfig):
     return app
 
 
-def _validate_area_only_resizes(graph_service: Any, operations: list[McpGraphOperation]) -> str | None:
+def _validate_resizes(graph_service: Any, operations: list[McpGraphOperation]) -> str | None:
     graph = graph_service.project_service.graph()
     node_kinds = {node.id: node.kind.value for node in graph.nodes}
     for operation in operations:
         payload = operation.model_dump(mode='python')
         if payload['type'] == 'add_area_node':
             node_kinds[payload['node_id']] = 'area'
+        elif payload['type'] == 'add_note_node':
+            node_kinds[payload['node_id']] = 'note'
         elif payload['type'] == 'rename_node':
             old_node_id = payload['node_id']
             node_kinds[payload['new_node_id']] = node_kinds.pop(old_node_id, '')
         elif payload['type'] == 'delete_node':
             node_kinds.pop(payload['node_id'], None)
         elif payload['type'] == 'update_node_layout' and (payload['w'] is not None or payload['h'] is not None):
-            if node_kinds.get(payload['node_id']) != 'area':
-                return 'Only area blocks can be resized. Omit `w` and `h` to move another block.'
+            if node_kinds.get(payload['node_id']) not in {'area', 'note'}:
+                return 'Only area and note blocks can be resized. Omit `w` and `h` to move another block.'
     return None
 
 

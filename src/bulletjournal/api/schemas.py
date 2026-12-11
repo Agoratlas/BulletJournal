@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from bulletjournal.domain.enums import ArtifactState, RunMode
+from bulletjournal.domain.enums import AreaColor, ArtifactState, NoteColor, RunMode
 
 
 class StrictModel(BaseModel):
@@ -67,6 +67,25 @@ class AddAreaNodeOperation(StrictModel):
     w: int = 480
     h: int = 280
     ui: dict[str, Any] | None = None
+
+
+class AddNoteNodeOperation(StrictModel):
+    type: Literal['add_note_node']
+    node_id: str
+    title: str = 'Note'
+    text: str = ''
+    color: NoteColor = NoteColor.YELLOW
+    x: int = 80
+    y: int = 80
+    w: int = 300
+    h: int = 300
+
+
+class UpdateNoteNodeOperation(StrictModel):
+    type: Literal['update_note_node']
+    node_id: str
+    text: str
+    color: NoteColor
 
 
 class AddDashboardNodeOperation(StrictModel):
@@ -133,7 +152,7 @@ class UpdateAreaStyleOperation(StrictModel):
     type: Literal['update_area_style']
     node_id: str
     title_position: str
-    color: str
+    color: AreaColor
     filled: bool
 
 
@@ -159,6 +178,8 @@ GraphOperation = Annotated[
     | AddConstantNodeOperation
     | AddOrganizerNodeOperation
     | AddAreaNodeOperation
+    | AddNoteNodeOperation
+    | UpdateNoteNodeOperation
     | AddDashboardNodeOperation
     | AddPipelineTemplateOperation
     | AddEdgeOperation

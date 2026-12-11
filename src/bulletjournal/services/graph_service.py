@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from bulletjournal.domain.enums import ArtifactState, NodeKind
+from bulletjournal.domain.enums import AreaColor, ArtifactState, NodeKind
 from bulletjournal.domain.errors import GraphValidationError, NotFoundError, TombstoneExpiredError
 from bulletjournal.domain.graph_bindings import (
     input_consumers,
@@ -134,6 +134,8 @@ class GraphService:
                 elif op_type == 'add_area_node':
                     node_id = self._add_area_node(graph, operation)
                     created_incarnations.append(next(node for node in graph.nodes if node.id == node_id))
+                elif op_type == 'add_note_node':
+                    created_incarnations.append(self._add_note_node(graph, operation))
                 elif op_type == 'add_dashboard_node':
                     node_id = self._add_dashboard_node(graph, operation)
                     pending_dashboard_creates.append(
@@ -207,6 +209,12 @@ class GraphService:
                     stale_roots.update(removed_targets)
                 elif op_type == 'update_area_style':
                     self._update_area_style(graph, operation)
+                elif op_type == 'update_note_node':
+                    node_id = operation['node_id']
+                    node = next((item for item in graph.nodes if item.id == node_id), None)
+                    if node is None or node.kind != NodeKind.NOTE:
+                        raise GraphValidationError(f'Unknown note node `{node_id}`.')
+                    node.ui.update(text=operation['text'], color=operation['color'])
                 elif op_type == 'update_node_frozen':
                     pending_editor_stops.extend(self._update_frozen(graph, operation))
                 elif op_type == 'delete_node':
@@ -673,6 +681,20 @@ class GraphService:
         graph.layout.append(self._layout_entry(node_id, operation))
         return node_id
 
+    def _add_note_node(self, graph: GraphData, operation: dict[str, Any]) -> Node:
+        node_id = str(operation['node_id'])
+        if any(node.id == node_id for node in graph.nodes):
+            raise GraphValidationError(f'Node `{node_id}` already exists.')
+        node = Node(
+            id=node_id,
+            kind=NodeKind.NOTE,
+            title=operation.get('title') or 'Note',
+            ui={'text': operation.get('text', ''), 'color': operation.get('color', 'yellow')},
+        )
+        graph.nodes.append(node)
+        graph.layout.append(self._layout_entry(node_id, {'w': 300, 'h': 300, **operation}))
+        return node
+
     def _add_dashboard_node(self, graph: GraphData, operation: dict[str, Any]) -> str:
         node_id = str(operation['node_id'])
         title = str(operation.get('title') or 'Dashboard')
@@ -803,6 +825,20 @@ class GraphService:
                     'h': int(layout.get('h', 280)),
                 }
                 self._add_area_node(graph, add_operation)
+            elif kind == NodeKind.NOTE.value:
+                ui = raw_node.get('ui', {})
+                self._add_note_node(
+                    graph,
+                    {
+                        **layout,
+                        'node_id': resolved_node_id,
+                        'title': resolved_title,
+                        'text': ui.get('text', ''),
+                        'color': ui.get('color', 'yellow'),
+                        'x': int(layout.get('x', 80)) + offset_x,
+                        'y': int(layout.get('y', 80)) + offset_y,
+                    },
+                )
             elif kind == NodeKind.DASHBOARD.value:
                 add_operation = {
                     'node_id': resolved_node_id,
@@ -939,7 +975,7 @@ class GraphService:
             return self.project_service.synthetic_constant_interface(node).to_dict()
         if node.kind == NodeKind.ORGANIZER:
             return organizer_interface_for_node(node).to_dict()
-        if node.kind in {NodeKind.AREA, NodeKind.DASHBOARD}:
+        if node.kind in {NodeKind.AREA, NodeKind.NOTE, NodeKind.DASHBOARD}:
             return {'inputs': [], 'outputs': []}
         return self.project_service.latest_interface(node_id)
 
@@ -1625,29 +1661,15 @@ AREA_TITLE_POSITIONS = {
     'left-center',
 }
 
-AREA_COLOR_KEYS = {
-    'red',
-    'orange',
-    'yellow',
-    'green',
-    'blue',
-    'purple',
-    'white',
-    'black',
-}
-
 
 def _coerce_area_ui(raw: Any) -> dict[str, Any]:
     ui = raw if isinstance(raw, dict) else {}
     title_position = str(ui.get('title_position') or 'top-left').strip()
     if title_position not in AREA_TITLE_POSITIONS:
         title_position = 'top-left'
-    area_color = str(ui.get('area_color') or 'blue').strip()
-    if area_color not in AREA_COLOR_KEYS:
-        area_color = 'blue'
     return {
         'frozen': bool(ui.get('frozen', False)),
         'title_position': title_position,
-        'area_color': area_color,
+        'area_color': AreaColor(str(ui.get('area_color') or AreaColor.BLUE)).value,
         'area_filled': bool(ui.get('area_filled', True)),
     }

@@ -221,6 +221,9 @@ export function badgeForNode(snapshot: ProjectSnapshot, node: NodeRecord): { lab
   if (node.kind === 'area') {
     return { label: 'A', title: 'Area block', tone: 'custom' }
   }
+  if (node.kind === 'note') {
+    return { label: 'N', title: 'Note block', tone: 'custom' }
+  }
   if (node.kind === 'dashboard') {
     return { label: 'D', title: 'Saved dashboard', tone: 'custom' }
   }

@@ -2070,7 +2070,8 @@ def test_graph_patch_can_add_edge_to_new_organizer_port_in_same_request(tmp_path
     )
 
 
-def test_graph_patch_can_add_and_style_area_node(tmp_path) -> None:
+@pytest.mark.parametrize(('color', 'expected_color'), [('purple', 'purple'), (' green ', 'green'), ('unknown', 'blue')])
+def test_graph_patch_can_add_and_style_area_node(tmp_path, color, expected_color) -> None:
     project_root = init_project_root(tmp_path / 'project').root
     app = create_app(project_path=project_root)
     client = TestClient(app)
@@ -2107,7 +2108,7 @@ def test_graph_patch_can_add_and_style_area_node(tmp_path) -> None:
                     'type': 'update_area_style',
                     'node_id': 'area',
                     'title_position': 'bottom-center',
-                    'color': 'purple',
+                    'color': color,
                     'filled': False,
                 }
             ],
@@ -2122,10 +2123,46 @@ def test_graph_patch_can_add_and_style_area_node(tmp_path) -> None:
     assert area['kind'] == 'area'
     assert area['title'] == 'Ingestion'
     assert area['ui']['title_position'] == 'bottom-center'
-    assert area['ui']['area_color'] == 'purple'
+    assert area['ui']['area_color'] == expected_color
     assert area['ui']['area_filled'] is False
     assert layout['w'] == 480
     assert layout['h'] == 280
+
+
+def test_note_content_and_size_round_trip(tmp_path) -> None:
+    client = TestClient(create_app(project_path=init_project_root(tmp_path / 'project').root))
+    version = client.get('/api/v1/project/snapshot').json()['graph']['meta']['graph_version']
+    created = client.patch(
+        '/api/v1/graph',
+        json={
+            'graph_version': version,
+            'operations': [{'type': 'add_note_node', 'node_id': 'memo'}],
+        },
+    )
+    assert created.status_code == 200
+    graph = created.json()['graph']
+    layout = next(row for row in graph['layout'] if row['node_id'] == 'memo')
+    assert (layout['w'], layout['h']) == (300, 300)
+    text = '**Results**\n- First\n- Second\n'
+    updated = client.patch(
+        '/api/v1/graph',
+        json={
+            'graph_version': graph['meta']['graph_version'],
+            'operations': [
+                {'type': 'update_note_node', 'node_id': 'memo', 'text': text, 'color': 'mint'},
+                {'type': 'update_node_layout', 'node_id': 'memo', 'x': 80, 'y': 80, 'w': 420, 'h': 180},
+            ],
+        },
+    )
+    assert updated.status_code == 200
+    graph = client.get('/api/v1/project/snapshot').json()['graph']
+    note = next(row for row in graph['nodes'] if row['id'] == 'memo')
+    assert note['kind'] == 'note' and note['interface'] is None
+    assert note['ui']['text'] == text and note['ui']['color'] == 'mint'
+    layout = next(row for row in graph['layout'] if row['node_id'] == 'memo')
+    assert (layout['w'], layout['h']) == (420, 180)
+    run = client.post('/api/v1/nodes/memo/run', json={'mode': 'run_stale'})
+    assert run.json()['status'] == 'noop'
 
 
 def test_graph_patch_can_add_pipeline_template(tmp_path) -> None:

@@ -94,6 +94,7 @@ The graph stored under `graph/` includes node records whose `kind` is currently 
 - `constant`
 - `organizer`
 - `area`
+- `note`
 
 `constant` nodes persist their synthetic output metadata in `node.ui`:
 
@@ -122,3 +123,5 @@ Each organizer port is stored as:
 ```
 
 `area` nodes have layout entries like any other node, and their `w` / `h` values determine the visible rectangle size.
+
+`note` nodes store their Markdown source in `node.ui.text` and palette color in `node.ui.color` (default `yellow`). Their layout defaults to 300 × 300. Resizing changes only the display, never the saved text.

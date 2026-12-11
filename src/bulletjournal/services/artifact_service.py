@@ -400,7 +400,7 @@ class ArtifactService:
         node = self.project_service.get_node(node_id)
         interface = (
             {'outputs': []}
-            if node.kind in {NodeKind.DASHBOARD, NodeKind.AREA, NodeKind.ORGANIZER}
+            if node.kind not in {NodeKind.CONSTANT, NodeKind.NOTEBOOK}
             else self.project_service.latest_interface(node_id)
         )
         if interface is None:

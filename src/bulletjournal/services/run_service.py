@@ -105,7 +105,7 @@ class RunService:
         self.project_service.require_project()
         run_mode = RunMode(mode)
         node = self.project_service.get_node(node_id)
-        if node.kind in {NodeKind.CONSTANT, NodeKind.ORGANIZER, NodeKind.AREA, NodeKind.DASHBOARD}:
+        if node.kind != NodeKind.NOTEBOOK:
             return {'status': 'noop', 'node_id': node_id}
         if run_mode == RunMode.EDIT_RUN:
             if node_id in self._jobs:
@@ -247,7 +247,7 @@ class RunService:
 
     def preflight(self, node_id: str) -> dict[str, Any]:
         node = self.project_service.get_node(node_id)
-        if node.kind in {NodeKind.CONSTANT, NodeKind.ORGANIZER, NodeKind.AREA, NodeKind.DASHBOARD}:
+        if node.kind != NodeKind.NOTEBOOK:
             return {'blocked_inputs': [], 'upstream_nodes': [], 'total_nodes': 0}
         blocked_inputs = self._blocked_inputs_for_node(node_id)
         upstream_nodes = upstream_closure(self.project_service.graph(), node_id)
@@ -540,7 +540,7 @@ class RunService:
     def _run_single_node(self, run_id: str, node_id: str, job: NotebookExecution) -> dict[str, Any]:
         project = self.project_service.require_project()
         node = self.project_service.get_node(node_id)
-        if node.kind in {NodeKind.CONSTANT, NodeKind.ORGANIZER, NodeKind.AREA, NodeKind.DASHBOARD}:
+        if node.kind != NodeKind.NOTEBOOK:
             return {'status': 'ok', 'outputs': []}
         interface = self.project_service.latest_interface(node_id)
         if interface is None:

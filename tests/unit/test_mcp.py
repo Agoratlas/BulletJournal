@@ -13,7 +13,7 @@ from bulletjournal.mcp.server import (
     McpGraphOperation,
     _layout_helper,
     _move_nodes_in_rectangle,
-    _validate_area_only_resizes,
+    _validate_resizes,
 )
 from bulletjournal.services.graph_service import GraphService
 from bulletjournal.services.project_service import ProjectService
@@ -193,7 +193,7 @@ def test_mcp_graph_operation_schema_accepts_all_supported_graph_operations() -> 
         adapter.validate_python({'type': 'not_a_graph_operation'})
 
 
-def test_mcp_allows_area_only_resizes(tmp_path: Path) -> None:
+def test_mcp_allows_area_and_note_resizes(tmp_path: Path) -> None:
     project = init_project_root(tmp_path / 'project')
     project_service = ProjectService(event_service=_FakeEventService(), template_service=TemplateService())
     project_service.open_project(project.root)
@@ -201,17 +201,19 @@ def test_mcp_allows_area_only_resizes(tmp_path: Path) -> None:
     adapter = TypeAdapter(McpGraphOperation)
 
     assert (
-        _validate_area_only_resizes(
+        _validate_resizes(
             graph_service,
             [
                 adapter.validate_python({'type': 'add_area_node', 'node_id': 'area'}),
                 adapter.validate_python({'type': 'update_node_layout', 'node_id': 'area', 'x': 10, 'y': 20, 'w': 320}),
+                adapter.validate_python({'type': 'add_note_node', 'node_id': 'note'}),
+                adapter.validate_python({'type': 'update_node_layout', 'node_id': 'note', 'x': 90, 'y': 80, 'h': 200}),
             ],
         )
         is None
     )
     assert (
-        _validate_area_only_resizes(
+        _validate_resizes(
             graph_service,
             [
                 adapter.validate_python({'type': 'add_notebook_node', 'node_id': 'notebook', 'title': 'Notebook'}),
@@ -220,7 +222,7 @@ def test_mcp_allows_area_only_resizes(tmp_path: Path) -> None:
                 ),
             ],
         )
-        == 'Only area blocks can be resized. Omit `w` and `h` to move another block.'
+        == 'Only area and note blocks can be resized. Omit `w` and `h` to move another block.'
     )
 
 

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-type SimpleMarkdownProps = { text: string; className?: string }
+type SimpleMarkdownProps = { text: string; className?: string; preserveLineBreaks?: boolean }
 type ListItem = { text: string; children: ListBlock[] }
 type ListBlock = { kind: 'list'; ordered: boolean; items: ListItem[] }
 type TableAlignment = 'left' | 'center' | 'right'
@@ -21,10 +21,10 @@ function isTableSeparator(line: string, count: number): boolean {
   return cells.length === count && cells.every((cell) => /^:?-{3,}:?$/.test(cell))
 }
 
-export function SimpleMarkdown({ text, className }: SimpleMarkdownProps) {
+export function SimpleMarkdown({ text, className, preserveLineBreaks = false }: SimpleMarkdownProps) {
   const rawLines = text.split(/\r?\n/)
   const indents = rawLines.filter((line) => line.trim()).map((line) => line.match(/^\s*/)?.[0].length ?? 0)
-  const indent = indents.length ? Math.min(...indents) : 0
+  const indent = indents.reduce((min, value) => Math.min(min, value), indents[0] ?? 0)
   const lines = rawLines.map((line) => line.slice(indent))
   const blocks: Block[] = []
   let paragraph: string[] = []
@@ -104,7 +104,7 @@ export function SimpleMarkdown({ text, className }: SimpleMarkdownProps) {
       const lineIndent = line.match(/^\s*/)?.[0].length ?? 0
       if (currentList && lineIndent > currentList.indent) {
         const item = currentList.block.items.at(-1)
-        if (item) item.text += ` ${trimmed}`
+        if (item) item.text += (preserveLineBreaks ? '\n' : ' ') + trimmed
       } else {
         listStack = []
         paragraph.push(line.trimStart())
@@ -114,18 +114,22 @@ export function SimpleMarkdown({ text, className }: SimpleMarkdownProps) {
   flushParagraph()
 
   return <div className={className ? `simple-markdown ${className}` : 'simple-markdown'}>
-    {blocks.map((block, index) => renderBlock(block, index))}
+    {blocks.map((block, index) => renderBlock(block, index, preserveLineBreaks))}
   </div>
 }
 
-function renderBlock(block: Block, key: number): JSX.Element {
-  if (block.kind === 'paragraph') return <p key={key}>{block.lines.map((line, index) =>
-    <InlineMarkdown key={index} text={line.replace(/(?: {2,}|\\)$/, '')} withBreak={index < block.lines.length - 1 && /(?: {2,}|\\)$/.test(line)} withSpace={index < block.lines.length - 1} />)}</p>
+function renderLines(lines: string[], preserveLineBreaks: boolean) {
+  return lines.map((line, index) => <InlineMarkdown key={index} text={line.replace(/(?: {2,}|\\)$/, '')}
+    withBreak={index < lines.length - 1 && (preserveLineBreaks || /(?: {2,}|\\)$/.test(line))} withSpace={index < lines.length - 1} />)
+}
+
+function renderBlock(block: Block, key: number, preserveLineBreaks: boolean): JSX.Element {
+  if (block.kind === 'paragraph') return <p key={key}>{renderLines(block.lines, preserveLineBreaks)}</p>
   if (block.kind === 'code') return <pre key={key}><code>{block.text}</code></pre>
   if (block.kind === 'list') {
     const items = block.items.map((item, index) => <li key={index}>
-      <InlineMarkdown text={item.text} />
-      {item.children.map((child, childIndex) => renderBlock(child, childIndex))}
+      {preserveLineBreaks ? renderLines(item.text.split('\n'), true) : <InlineMarkdown text={item.text} />}
+      {item.children.map((child, childIndex) => renderBlock(child, childIndex, preserveLineBreaks))}
     </li>)
     return block.ordered ? <ol key={key}>{items}</ol> : <ul key={key}>{items}</ul>
   }

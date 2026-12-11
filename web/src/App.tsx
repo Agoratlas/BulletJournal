@@ -6,6 +6,8 @@ import { appBasePath, appUrl, cancelNodeRun, clearConstantValue, createCheckpoin
 import { parseStrictJson } from './lib/strictJson'
 import { CONSTANT_NODE_HEIGHT, CONSTANT_NODE_PORT_CENTER_OFFSET, CONSTANT_NODE_WIDTH, GRID_SIZE, ORGANIZER_NODE_PORT_CENTER_OFFSET, PORT_ROW_HEIGHT, STANDARD_NODE_PORT_CENTER_OFFSET, artifactFor, artifactsForDisplay, dependencyNodeIds, formatTimestamp, globalArtifactCounts, inputState, inputsForNode, outputsForNode, templateByRef } from './lib/helpers'
 import { areaSettings, type AreaColorKey, type AreaTitlePosition } from './lib/area'
+import { NOTE_SIZE, noteAddOperationForNode, noteContent, type NoteContent } from './lib/note'
+import { EditNoteDialog } from './components/EditNoteDialog'
 import { useDocumentMetadata } from './lib/documentMetadata'
 import { FAVORITES_DASHBOARD_ID } from './lib/api'
 import type { ArtifactRecord, DashboardRecord, GraphPatchOperation, LayoutRecord, NodeRecord, ProjectSnapshot, SessionRecord, TemplateRecord } from './lib/types'
@@ -299,6 +301,7 @@ function App() {
   const [constantNodeEdit, setConstantNodeEdit] = useState<ConstantNodeEditState | null>(null)
   const [organizerNodeEdit, setOrganizerNodeEdit] = useState<OrganizerNodeEditState | null>(null)
   const [areaNodeEdit, setAreaNodeEdit] = useState<AreaNodeEditState | null>(null)
+  const [noteEditor, setNoteEditor] = useState<{ node: NodeRecord } | { x: number; y: number } | null>(null)
   const [nodeActionMenu, setNodeActionMenu] = useState<NodeActionMenuState | null>(null)
   const [portActionMenu, setPortActionMenu] = useState<PortActionMenuState | null>(null)
   const [optimisticGraph, setOptimisticGraph] = useState<OptimisticGraphState | null>(null)
@@ -457,7 +460,7 @@ function App() {
     let clearArtifacts = false
     let changed = false
     for (const mutation of mutations) {
-      const optimistic = applyOptimisticGraphOperations(nextSnapshot, mutation.operations as Array<Record<string, unknown>>)
+      const optimistic = applyOptimisticGraphOperations(nextSnapshot, mutation.operations)
       if (!optimistic) {
         continue
       }
@@ -1633,13 +1636,13 @@ function App() {
       })
     }
 
-    if (node.kind === 'area') {
+    if (node.kind === 'area' || node.kind === 'note') {
       actions.push({
-        key: 'edit-area',
+        key: `edit-${node.kind}`,
         label: 'Edit block',
         onClick: () => {
           dismissMenu()
-          openAreaNodeEdit(node.id)
+          openAnnotationEdit(node.id)
         },
       })
     }
@@ -1663,7 +1666,7 @@ function App() {
       })
     }
 
-    if (node.kind !== 'organizer' && node.kind !== 'area' && node.kind !== 'constant' && node.kind !== 'dashboard') {
+    if (node.kind === 'notebook') {
       actions.push(
         {
           key: 'mark-outputs-stale',
@@ -1695,7 +1698,7 @@ function App() {
       )
     }
 
-    if (node.kind !== 'area' && node.kind !== 'dashboard') {
+    if (node.kind !== 'area' && node.kind !== 'note' && node.kind !== 'dashboard') {
       actions.push({
         key: 'toggle-frozen',
         label: node.ui?.frozen ? 'Unfreeze block' : 'Freeze block',
@@ -1760,7 +1763,7 @@ function App() {
       return []
     }
 
-    const freezableNodes = menuNodes.filter((node) => node.kind !== 'area' && node.kind !== 'dashboard')
+    const freezableNodes = menuNodes.filter((node) => node.kind !== 'area' && node.kind !== 'note' && node.kind !== 'dashboard')
     const runnableNotebookNodeIds = menuNodes.filter((node) => node.kind === 'notebook').map((node) => node.id)
     const affectedOutputNodeIds = menuNodes.filter((node) => {
       if (!liveSnapshot) {
@@ -2029,9 +2032,12 @@ function App() {
 
   function palettePreviewBlocks(
     title: string,
-    kind: 'empty' | 'constant' | 'organizer' | 'area' | 'dashboard' | 'template' | 'pipeline',
+    kind: PaletteEntry['kind'],
     template: TemplateRecord | null = null,
   ): PalettePreviewBlock[] {
+    if (kind === 'note') {
+      return [{ key: `${kind}:${title}`, title, kind, x: 0, y: 0, width: NOTE_SIZE, height: NOTE_SIZE }]
+    }
     if (kind === 'organizer') {
       return [{
         key: `${kind}:${title}`,
@@ -2159,6 +2165,13 @@ function App() {
         description: 'Add a slim passthrough patch panel for grouping and routing connections.',
         kind: 'organizer',
         previewBlocks: palettePreviewBlocks('Organizer', 'organizer'),
+      },
+      {
+        key: 'note',
+        title: 'Note',
+        description: 'Add a colored sticky note with Markdown text.',
+        kind: 'note',
+        previewBlocks: palettePreviewBlocks('Note', 'note'),
       },
       {
         key: 'area',
@@ -2293,6 +2306,7 @@ function App() {
         case 'add_constant_node':
         case 'add_organizer_node':
         case 'add_area_node':
+        case 'add_note_node':
           undoOperations.push({ type: 'delete_node', node_id: operation.node_id })
           break
         case 'add_edge':
@@ -2390,6 +2404,12 @@ function App() {
           )
           break
         }
+        case 'update_note_node': {
+          const node = snapshotData.graph.nodes.find((entry) => entry.id === operation.node_id)
+          if (!node) return null
+          undoOperations.push({ type: 'update_note_node', node_id: node.id, ...noteContent(node) })
+          break
+        }
         case 'update_area_style': {
           const node = snapshotData.graph.nodes.find((entry) => entry.id === operation.node_id)
           if (!node) {
@@ -2455,6 +2475,9 @@ function App() {
       }
       if (node.kind === 'organizer') {
         return organizerAddOperationForNode(node, layout, node.id, node.title)
+      }
+      if (node.kind === 'note') {
+        return noteAddOperationForNode(node, layout, node.id)
       }
       if (node.kind === 'area') {
         return areaAddOperationForNode(node, layout, node.id, node.title)
@@ -3112,6 +3135,7 @@ function App() {
   }
 
   function placementSizeForEntry(entry: PaletteEntry): { width: number; height: number } {
+    if (entry.kind === 'note') return { width: NOTE_SIZE, height: NOTE_SIZE }
     if (entry.kind === 'constant') {
       return { width: CONSTANT_NODE_WIDTH, height: CONSTANT_NODE_HEIGHT }
     }
@@ -3296,6 +3320,10 @@ function App() {
     }
     if (entry.kind === 'area') {
       setPendingAreaCreation({ x, y })
+      return
+    }
+    if (entry.kind === 'note') {
+      setNoteEditor({ x, y })
       return
     }
     if (entry.kind === 'constant') {
@@ -4292,8 +4320,31 @@ function App() {
     })
   }
 
-  function openAreaNodeEdit(nodeId: string) {
+  async function saveNote(content: NoteContent) {
+    if (!noteEditor || !liveSnapshot) return
+    const operation: GraphPatchOperation = 'node' in noteEditor
+      ? { type: 'update_note_node', node_id: noteEditor.node.id, ...content }
+      : {
+        type: 'add_note_node', node_id: nextAvailableNodeId('note'), title: 'Note', ...content,
+        x: snapToGrid(noteEditor.x - NOTE_SIZE / 2), y: snapToGrid(noteEditor.y - NOTE_SIZE / 2),
+        w: NOTE_SIZE, h: NOTE_SIZE,
+      }
+    await mutateGraph([operation], {
+      history: simpleHistoryEntryForPlan(liveSnapshot, { operations: [operation] }),
+      onSuccess: () => {
+        setNoteEditor(null)
+        if (operation.type === 'add_note_node') selectCreatedNodes([operation.node_id])
+      },
+    })
+  }
+
+  function openAnnotationEdit(nodeId: string) {
     const node = liveSnapshot?.graph.nodes.find((entry) => entry.id === nodeId)
+    if (node?.kind === 'note') {
+      selectSingleNode(nodeId)
+      setNoteEditor({ node })
+      return
+    }
     if (!node || node.kind !== 'area') {
       return
     }
@@ -4447,6 +4498,8 @@ function App() {
         nodeOperations.push(organizerAddOperationForNode(item.node, nextLayout, nextNodeId, nextTitle))
       } else if (item.node.kind === 'area') {
         nodeOperations.push(areaAddOperationForNode(item.node, nextLayout, nextNodeId, nextTitle))
+      } else if (item.node.kind === 'note') {
+        nodeOperations.push(noteAddOperationForNode(item.node, nextLayout, nextNodeId, nextTitle))
       } else if (item.node.kind === 'dashboard') {
         nodeOperations.push(dashboardAddOperationForNode(item.node, nextLayout, nextNodeId, nextTitle))
       } else {
@@ -4823,7 +4876,7 @@ function App() {
                 }}
               onEditConstantNode={openConstantNodeEdit}
               onEditOrganizerNode={openOrganizerNodeEdit}
-              onEditAreaNode={openAreaNodeEdit}
+              onEditAnnotation={openAnnotationEdit}
               activeEditorNodeIds={activeEditorNodeIds}
               onOpenEditor={(nodeId) => void handleOpenEditor(nodeId)}
               onOpenDashboard={(nodeId, options) => {
@@ -5171,6 +5224,13 @@ function App() {
           onSave={saveNotebookDraftInput}
         />
       ) : null}
+
+      {noteEditor && <EditNoteDialog
+        creating={!('node' in noteEditor)}
+        initial={noteContent('node' in noteEditor ? noteEditor.node : undefined)}
+        onClose={() => setNoteEditor(null)}
+        onSave={saveNote}
+      />}
 
       {pendingAreaCreation ? (
         <EditAreaDialog

@@ -27,6 +27,8 @@ import ReactFlow, {
 } from 'reactflow'
 
 import { areaSettings } from '../lib/area'
+import { NOTE_COLORS, NOTE_SIZE, noteContent } from '../lib/note'
+import { NoteText } from './NoteText'
 import { CONSTANT_NODE_PORT_CENTER_OFFSET, CONSTANT_NODE_WIDTH, ORGANIZER_NODE_PORT_CENTER_OFFSET, PORT_ROW_HEIGHT, STANDARD_NODE_PORT_CENTER_OFFSET, artifactCounts, artifactFor, artifactIsEmpty, badgeForNode, formatDurationSeconds, inputBindingSource, inputState, inputsForNode, outputsForNode } from '../lib/helpers'
 import type { ArtifactState, NodeRecord, Port, ProjectSnapshot } from '../lib/types'
 import { typesCompatible } from '../lib/typeCompatibility'
@@ -58,7 +60,7 @@ type GraphCanvasProps = {
   onPortContextMenu: (nodeId: string, portName: string, side: 'input' | 'output', position: { x: number; y: number }) => void
   onEditConstantNode: (nodeId: string) => void
   onEditOrganizerNode: (nodeId: string) => void
-  onEditAreaNode: (nodeId: string) => void
+  onEditAnnotation: (nodeId: string) => void
   onOpenEditor: (nodeId: string) => void
   onOpenDashboard: (nodeId: string, options?: { newTab?: boolean }) => void
   onKillEditor: (nodeId: string) => void
@@ -84,7 +86,6 @@ type GraphCanvasProps = {
   focusedOutputPort?: { nodeId: string; portName: string; token: number } | null
 }
 
-const NON_RUNNABLE_NODE_KINDS = new Set(['constant', 'organizer', 'area', 'dashboard'])
 const GRAPH_MIN_ZOOM = 0.10
 const GRAPH_MAX_ZOOM = 1.35
 const GRAPH_DEFAULT_ZOOM = 0.78
@@ -110,7 +111,7 @@ type BulletJournalNodeData = {
   onPortContextMenu: (nodeId: string, portName: string, side: 'input' | 'output', position: { x: number; y: number }) => void
   onEditConstantNode: (nodeId: string) => void
   onEditOrganizerNode: (nodeId: string) => void
-  onEditAreaNode: (nodeId: string) => void
+  onEditAnnotation: (nodeId: string) => void
   onOpenEditor: (nodeId: string) => void
   onOpenDashboard: (nodeId: string, options?: { newTab?: boolean }) => void
   onKillEditor: (nodeId: string) => void
@@ -620,7 +621,7 @@ function namedConstantLabelFontSize(value: string): number {
 }
 
 const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalNodeData>) => {
-  const { node, snapshot, onSelect, onNodeContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAreaNode, onOpenEditor, onKillEditor, onRunNode, onOpenArtifacts, onOpenAssets } = data
+  const { node, snapshot, onSelect, onNodeContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAnnotation, onOpenEditor, onKillEditor, onRunNode, onOpenArtifacts, onOpenAssets } = data
   const inputs = inputsForNode(node)
   const outputs = outputsForNode(node)
   const counts = artifactCounts(snapshot, node.id)
@@ -721,16 +722,18 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
     )
   }
 
-  if (node.kind === 'area') {
-    const area = areaSettings(node)
+  if (node.kind === 'area' || node.kind === 'note') {
+    const area = node.kind === 'area' ? areaSettings(node) : null
+    const note = node.kind === 'note' ? noteContent(node) : null
     const title = node.title.trim()
     return (
       <div
-        className={`rf-area-node area-color-${area.color} ${area.filled ? 'filled' : 'transparent'} ${selected ? 'is-selected' : ''}`}
-        data-title-position={area.titlePosition}
+        className={`${area ? `rf-area-node area-color-${area.color} ${area.filled ? 'filled' : 'transparent'}` : 'rf-note-node'} ${selected ? 'is-selected' : ''}`}
+        style={note ? { '--note-color': NOTE_COLORS[note.color] } as CSSProperties : undefined}
+        data-title-position={area?.titlePosition}
         onDoubleClick={(event) => {
           event.stopPropagation()
-          onEditAreaNode(node.id)
+          onEditAnnotation(node.id)
         }}
         onContextMenu={(event) => {
           event.preventDefault()
@@ -746,8 +749,8 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
                 position={position}
                 variant={ResizeControlVariant.Handle}
                 className="area-resize-handle"
-                minWidth={160}
-                minHeight={120}
+                minWidth={note ? 80 : 160}
+                minHeight={note ? 80 : 120}
                 onResize={(_event, params) => {
                   data.onNodeResizePreview(node.id, params.x, params.y, params.width, params.height)
                 }}
@@ -759,7 +762,7 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
             ))}
           </>
         ) : null}
-        {title ? <div className="rf-area-title">{title}</div> : null}
+        {note ? <NoteText text={note.text} /> : title ? <div className="rf-area-title">{title}</div> : null}
       </div>
     )
   }
@@ -965,7 +968,7 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
       </div>
       <div className="rf-node-footer">
         <div className="rf-actions">
-          {!NON_RUNNABLE_NODE_KINDS.has(node.kind) ? (
+          {node.kind === 'notebook' ? (
             <div className="round-action-group" ref={menuRef}>
               {isExecutionActive || isExecutionQueued ? <ExecutionCancelButton node={node} onCancel={data.onCancelExecution} /> :
               <button className={`round-node-action play ${playButtonNeedsAttention ? 'needs-run' : 'is-ready'}`} onClick={(event) => {
@@ -1081,6 +1084,7 @@ function isGhostHandle(handleId: string | null | undefined): boolean {
 }
 
 function fixedNodeHeight(node: NodeRecord, layoutHeight: number | undefined): number | undefined {
+  if (node.kind === 'note') return layoutHeight ?? NOTE_SIZE
   if (node.kind === 'area') {
     return layoutHeight ?? 220
   }
@@ -1090,7 +1094,7 @@ function fixedNodeHeight(node: NodeRecord, layoutHeight: number | undefined): nu
   return undefined
 }
 
-export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs = Date.now(), serverNowClientAnchorMs = Date.now(), selectedNodeIds, selectedEdgeIds, activeEditorNodeIds = [], onConnect, onEdgesChange, onSelectionChange, onNodeSelect, onEdgeSelect, onNodeContextMenu, onSelectionContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAreaNode, onOpenEditor, onOpenDashboard, onKillEditor, onRunNode, onCancelExecution, onOpenArtifacts, onOpenAssets, onCanvasInteract, onCanvasClear, onNodesMove, onNodeResize, onNodesDelete, draggedBlock, onBlockDrop, onViewportChange, dashboardPseudoLinks = [], selectedDashboardId = null, selectedDashboardSourceNodeIds = [], onToggleDashboardSource = () => undefined, nodeNoticeSeverityById = {}, hoveredNoticeNodeId = null, focusedNotice = null, focusedOutputPort = null }: GraphCanvasProps) {
+export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs = Date.now(), serverNowClientAnchorMs = Date.now(), selectedNodeIds, selectedEdgeIds, activeEditorNodeIds = [], onConnect, onEdgesChange, onSelectionChange, onNodeSelect, onEdgeSelect, onNodeContextMenu, onSelectionContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAnnotation, onOpenEditor, onOpenDashboard, onKillEditor, onRunNode, onCancelExecution, onOpenArtifacts, onOpenAssets, onCanvasInteract, onCanvasClear, onNodesMove, onNodeResize, onNodesDelete, draggedBlock, onBlockDrop, onViewportChange, dashboardPseudoLinks = [], selectedDashboardId = null, selectedDashboardSourceNodeIds = [], onToggleDashboardSource = () => undefined, nodeNoticeSeverityById = {}, hoveredNoticeNodeId = null, focusedNotice = null, focusedOutputPort = null }: GraphCanvasProps) {
   const { screenToFlowPosition, setCenter, setViewport, getNode } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
   const store = useStoreApi()
@@ -1269,7 +1273,7 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
           onPortContextMenu,
           onEditConstantNode,
           onEditOrganizerNode,
-          onEditAreaNode,
+          onEditAnnotation,
           onOpenEditor,
           onOpenDashboard,
           onKillEditor,
@@ -1292,18 +1296,18 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
         },
         position: { x: layout?.x ?? 80, y: layout?.y ?? 80 },
         style: {
-          width: layout?.w ?? 360,
+          width: layout?.w ?? (node.kind === 'note' ? NOTE_SIZE : 360),
           ...(height === undefined ? {} : { height }),
         },
         width: nodeDimensions[node.id]?.width,
         height: nodeDimensions[node.id]?.height,
         selected: selectedNodeIds.includes(node.id),
         draggable: !notebookDrafts.find((draft) => draft.id === node.id)?.busy && (node.kind !== 'area' || selectedNodeIds.includes(node.id)),
-        connectable: node.kind !== 'area',
+        connectable: node.kind !== 'area' && node.kind !== 'note',
         zIndex: node.kind === 'area' ? -1 : menuOpenNodeId === node.id ? 200 : 0,
       }
     })
-  }, [snapshot, notebookDrafts, onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs, serverNowClientAnchorMs, selectedNodeIds, activeEditorNodeIds, onNodeContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAreaNode, onKillEditor, onNodeResize, onNodeSelect, onOpenArtifacts, onOpenAssets, onOpenDashboard, onOpenEditor, onRunNode, onCancelExecution, onToggleDashboardSource, selectedDashboardId, selectedDashboardSourceNodeIds, selectedDashboardPseudoEdgeNotebookIds, selectedDashboardPseudoEdgeDashboardIds, nodeDimensions, organizerGhostByNodeId, connectionIntent, pendingLayoutVersion, menuOpenNodeId, nodeNoticeSeverityById, hoveredNoticeNodeId])
+  }, [snapshot, notebookDrafts, onUpdateNotebookDraft, onCreateNotebookDraft, onDeleteNotebookDraft, serverNowMs, serverNowClientAnchorMs, selectedNodeIds, activeEditorNodeIds, onNodeContextMenu, onPortContextMenu, onEditConstantNode, onEditOrganizerNode, onEditAnnotation, onKillEditor, onNodeResize, onNodeSelect, onOpenArtifacts, onOpenAssets, onOpenDashboard, onOpenEditor, onRunNode, onCancelExecution, onToggleDashboardSource, selectedDashboardId, selectedDashboardSourceNodeIds, selectedDashboardPseudoEdgeNotebookIds, selectedDashboardPseudoEdgeDashboardIds, nodeDimensions, organizerGhostByNodeId, connectionIntent, pendingLayoutVersion, menuOpenNodeId, nodeNoticeSeverityById, hoveredNoticeNodeId])
 
   useEffect(() => {
     const currentNodeIds = new Set(snapshot.graph.nodes.map((node) => node.id))

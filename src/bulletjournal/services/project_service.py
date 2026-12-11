@@ -429,9 +429,7 @@ class ProjectService:
             return self.synthetic_constant_interface(node).to_dict()
         if node.kind == NodeKind.ORGANIZER:
             return organizer_interface_for_node(node).to_dict()
-        if node.kind == NodeKind.AREA:
-            return None
-        if node.kind == NodeKind.DASHBOARD:
+        if node.kind != NodeKind.NOTEBOOK:
             return None
         interface = self.require_project().state_db.latest_interface_json(node_id)
         if interface is None:
@@ -1129,7 +1127,7 @@ class ProjectService:
             if node.kind == NodeKind.CONSTANT:
                 project.state_db.ensure_artifact_head(node.id, constant_artifact_name(node), ArtifactState.PENDING)
                 continue
-            if node.kind in {NodeKind.ORGANIZER, NodeKind.AREA, NodeKind.DASHBOARD}:
+            if node.kind != NodeKind.NOTEBOOK:
                 continue
             try:
                 notebook_service.reparse_notebook(node.id)

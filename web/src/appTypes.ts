@@ -3,7 +3,7 @@ import type { EdgeRecord, GraphPatchOperation, LayoutRecord, NodeRecord, NoticeR
 export type PalettePreviewBlock = {
   key: string
   title: string
-  kind: 'notebook' | 'constant' | 'organizer' | 'area' | 'dashboard'
+  kind: NodeRecord['kind']
   x: number
   y: number
   width: number
@@ -15,7 +15,7 @@ export type PaletteEntry = {
   title: string
   description?: string
   documentation?: string
-  kind: 'empty' | 'constant' | 'organizer' | 'area' | 'dashboard' | 'template' | 'pipeline'
+  kind: 'empty' | 'constant' | 'organizer' | 'area' | 'note' | 'dashboard' | 'template' | 'pipeline'
   templateRef?: string
   templateName?: string
   templateProvider?: string

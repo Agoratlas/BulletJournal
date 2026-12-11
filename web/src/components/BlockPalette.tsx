@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 
 import type { PaletteEntry, PalettePreviewBlock } from '../appTypes'
 import { CONSTANT_NODE_HEIGHT, CONSTANT_NODE_WIDTH } from '../lib/helpers'
+import { NOTE_SIZE, NOTE_COLORS } from '../lib/note'
 import { ChevronDown } from './Icons'
 
 type PaletteTreeNode = PaletteDirectoryNode | PaletteEntryNode
@@ -150,7 +151,7 @@ function buildPaletteSections(entries: PaletteEntry[], groupTemplatesByProvider:
     createSection(
       'palette:core',
       'Core blocks',
-      entries.filter((entry) => entry.kind === 'empty' || entry.kind === 'constant' || entry.kind === 'organizer' || entry.kind === 'area' || entry.kind === 'dashboard'),
+      entries.filter((entry) => entry.kind !== 'pipeline' && entry.kind !== 'template'),
     ),
     createTemplateSection(
       'palette:pipelines',
@@ -295,6 +296,10 @@ function createPalettePreviewBlock(block: PalettePreviewBlock, scale: number): H
   node.style.width = `${Math.max(block.width * scale, 1)}px`
   node.style.height = `${Math.max(block.height * scale, 1)}px`
 
+  if (block.kind === 'note') {
+    node.style.setProperty('--note-color', NOTE_COLORS.yellow)
+    return node
+  }
   if (block.kind === 'area') {
     return node
   }
@@ -337,6 +342,7 @@ function createPalettePreviewBlock(block: PalettePreviewBlock, scale: number): H
 }
 
 function defaultPreviewBlock(entry: PaletteEntry): PalettePreviewBlock {
+  if (entry.kind === 'note') return { key: entry.key, title: entry.title, kind: 'note', x: 0, y: 0, width: NOTE_SIZE, height: NOTE_SIZE }
   return {
     key: entry.key,
     title: entry.title,

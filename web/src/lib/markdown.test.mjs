@@ -13,7 +13,7 @@ const { outputText } = ts.transpileModule(source, {
 })
 const exports = {}
 runInNewContext(outputText, { exports, require: createRequire(import.meta.url) })
-const render = (text) => renderToStaticMarkup(React.createElement(exports.SimpleMarkdown, { text }))
+const render = (text, props) => renderToStaticMarkup(React.createElement(exports.SimpleMarkdown, { text, ...props }))
 
 test('documentation soft wraps render as spaces, while explicit breaks remain', () => {
   assert.equal(render('    This notebook\n    is used for processing data'), '<div class="simple-markdown"><p>This notebook is used for processing data</p></div>')
@@ -31,6 +31,12 @@ test('fenced code preserves indentation, blank lines, and literal markup', () =>
 test('wrapped list items stay in their list and nested items remain nested', () => {
   const html = render('- First part\n  continuation\n  - Nested\n- Second')
   assert.match(html, /<li>First part continuation<ul><li>Nested<\/li><\/ul><\/li><li>Second<\/li>/)
+})
+
+test('sticky notes preserve typed breaks in paragraphs and lists while rendering Markdown', () => {
+  const html = render('**First**\n*Second*\n\n1. Task\n   continuation', { preserveLineBreaks: true })
+  assert.match(html, /<strong>First<\/strong><br\/><em>Second<\/em>/)
+  assert.match(html, /<ol><li>Task<br\/>continuation<\/li><\/ol>/)
 })
 
 test('an unclosed fence renders the remaining lines as code', () => {

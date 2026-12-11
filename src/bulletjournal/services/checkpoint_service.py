@@ -804,7 +804,7 @@ class CheckpointService:
         project = self.project_service.require_project()
         allowed_artifacts: dict[str, set[str]] = {}
         for node in self.project_service.graph().nodes:
-            if node.kind in {NodeKind.ORGANIZER, NodeKind.AREA, NodeKind.DASHBOARD}:
+            if node.kind not in {NodeKind.CONSTANT, NodeKind.NOTEBOOK}:
                 allowed_artifacts[node.id] = set()
                 continue
             interface = self.project_service.latest_interface(node.id)

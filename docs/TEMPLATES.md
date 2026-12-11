@@ -102,7 +102,7 @@ Minimal shape:
 Every node entry must define:
 
 - `id`: unique template-local node key used by `layout` and `edges`
-- `kind`: one of `notebook`, `constant`, `organizer`, `area`, or `dashboard`
+- `kind`: one of `notebook`, `constant`, `organizer`, `area`, `note`, or `dashboard`
 
 Non-notebook nodes must also define `title`: a non-empty display title.
 
@@ -253,6 +253,10 @@ Supported `area_color` values:
 
 Note: the interactive UI lets users clear an area title later, but pipeline templates require a non-empty `title` field for every non-notebook node, including `area` nodes.
 
+### Notes
+
+A `note` has no ports. Set its Markdown text and optional palette color in `ui`, for example `{"text": "**Next steps**\n- Review inputs", "color": "mint"}`. Colors are `yellow` (default), `peach`, `coral`, `pink`, `lavender`, `blue`, `mint`, and `lime`.
+
 ### Layout
 
 Each node must have a matching layout entry:
@@ -273,7 +277,7 @@ Layout rules:
 - `node_id` must reference a node defined in `nodes`
 - `x`, `y`, `w`, and `h` should be integers
 
-For `area` nodes, `w` and `h` define the visible rectangle size.
+For `area` and `note` nodes, `w` and `h` define the visible rectangle size.
 
 ### Edges
 

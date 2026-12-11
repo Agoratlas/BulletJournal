@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from bulletjournal.domain.artifact_names import is_valid_artifact_name
-from bulletjournal.domain.enums import ArtifactRole, NodeKind, ValidationSeverity
+from bulletjournal.domain.enums import ArtifactRole, NodeKind, NoteColor, ValidationSeverity
 from bulletjournal.domain.errors import GraphValidationError
 from bulletjournal.domain.graph_bindings import organizer_interface_for_ports, organizer_ports_from_ui
 from bulletjournal.domain.graph_rules import (
@@ -147,18 +147,7 @@ def validate_pipeline_template_definition(
                 )
             # Graph validation needs a label, but notebook titles are resolved from templates at instantiation.
             title = template_node_id
-        if (
-            not template_node_id
-            or not title
-            or kind_value
-            not in {
-                NodeKind.NOTEBOOK.value,
-                NodeKind.CONSTANT.value,
-                NodeKind.ORGANIZER.value,
-                NodeKind.AREA.value,
-                NodeKind.DASHBOARD.value,
-            }
-        ):
+        if not template_node_id or not title or kind_value not in list(NodeKind):
             issues.append(
                 build_issue(
                     node_id=node_id,
@@ -395,9 +384,14 @@ def _pipeline_node_interface(
             ports=organizer_ports_from_ui(raw_node.get('ui') if isinstance(raw_node.get('ui'), dict) else None),
         )
         return interface.to_dict()
-    if kind_value == NodeKind.AREA.value:
+    if kind_value == NodeKind.NOTE.value:
+        ui = raw_node.get('ui', {})
+        if not isinstance(ui, dict) or not isinstance(ui.get('text', ''), str):
+            raise GraphValidationError('Note content must be Markdown text in `ui.text`.')
+        if ui.get('color', 'yellow') not in list(NoteColor):
+            raise GraphValidationError('Unsupported note color in `ui.color`.')
         return {'inputs': [], 'outputs': []}
-    if kind_value == NodeKind.DASHBOARD.value:
+    if kind_value in {NodeKind.AREA.value, NodeKind.DASHBOARD.value}:
         return {'inputs': [], 'outputs': []}
     template_ref = str(raw_node.get('template_ref') or '')
     template_path = notebook_paths_by_ref.get(template_ref)
