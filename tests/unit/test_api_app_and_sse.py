@@ -4,6 +4,7 @@ import asyncio
 import socket
 import threading
 import time
+from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,6 +19,7 @@ import bulletjournal.api.sse as sse_module
 import bulletjournal.observability.timing as timing_module
 import bulletjournal.storage.graph_store as graph_store_module
 import bulletjournal.storage.state_db as state_db_module
+from bulletjournal import __version__
 from bulletjournal.config import ServerConfig
 from bulletjournal.domain.errors import ProjectValidationError
 from bulletjournal.execution.sessions import MarimoSession
@@ -145,6 +147,10 @@ def _make_app(
 
 def _server_timing_metrics(value: str) -> dict[str, float]:
     return {name: float(duration) for item in value.split(', ') for name, duration in [item.split(';dur=', maxsplit=1)]}
+
+
+def test_app_reports_installed_version() -> None:
+    assert api_app_module.create_app().version == __version__ == version('bulletjournal-editor')
 
 
 def test_create_app_opens_project_on_startup_and_stops_services(monkeypatch, tmp_path: Path) -> None:

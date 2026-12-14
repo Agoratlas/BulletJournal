@@ -16,6 +16,7 @@ from starlette.websockets import WebSocketState
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
+from bulletjournal import __version__
 from bulletjournal.api.deps import ServiceContainer
 from bulletjournal.api.errors import install_error_handlers
 from bulletjournal.api.routes import artifacts, assets, checkpoints, dashboards, graph, project, runs, templates
@@ -43,7 +44,7 @@ def create_app(*, project_path: Path | None = None, server_config: ServerConfig 
             app.state.container.run_service.stop()
             app.state.container.project_service.stop()
 
-    app = FastAPI(title='BulletJournal', version='3.1.0', lifespan=lifespan)
+    app = FastAPI(title='BulletJournal', version=__version__, lifespan=lifespan)
     app.state.container = ServiceContainer()
     app.state.container.run_service.server_config = resolved_server_config
     app.state.server_config = resolved_server_config

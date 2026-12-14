@@ -28,6 +28,11 @@ class TemplateProvider:
     def load_pipeline_template(self, name: str) -> str: ...
 ```
 
+A provider can also expose `mcp_instructions`, an optional plain-text string with guidance for agents working
+in projects where the provider is loaded. On MCP initialization, BulletJournal sends its base instructions
+followed by each provider's nonblank text, in discovery order (external entry points are sorted by name).
+This guidance applies to the whole project, even before an agent selects a template.
+
 Template assets should include at least:
 
 - `name`

@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from bulletjournal import __version__
 from bulletjournal.api.schemas import DashboardPanelInput, DashboardSourceInput, GraphOperation
 from bulletjournal.config import ServerConfig, mcp_bearer_token_from_env
 from bulletjournal.mcp.auth import is_controller_request, is_loopback_host, validate_local_request
@@ -31,6 +32,30 @@ _IDEMPOTENT_MUTATING = ToolAnnotations(
     readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False
 )
 
+BASE_MCP_INSTRUCTIONS = """BulletJournal is a notebook orchestration platform for reproducible data science.
+A project is a directed graph: Marimo notebook nodes transform data, constant nodes supply fixed values, and
+artifacts carry values between nodes. Notebooks can also publish assets such as tables, plots, and Markdown for
+the analyst to inspect. When a source or input changes, downstream results can become stale. Templates provide
+reusable notebooks and pipelines (groups of connected nodes).
+
+Use the MCP tools to inspect, edit, validate, and run the analyst's project. Read the graph and validation with
+`get_project_state` before making changes. Use the template refs returned by `list_templates`. For graph edits,
+pass the current `graph_version` as `expected_graph_version` and use a new `request_id` for each logical change;
+reuse it only to retry that same change. After `start_run`, use `wait_for_run` or `get_run` to check and report
+the outcome.
+
+Lay out the graph so the analyst can follow the data:
+- Arrange nodes from left to right. Avoid backward edges and edges that cross unrelated nodes or pipelines.
+  Face a pipeline's output organizer toward the next pipeline's input organizer. Move a template pipeline as a
+  unit where possible to preserve its internal layout.
+- Work on the 20 px grid. Leave at least three empty grid spaces between nodes or pipelines (one for constants),
+  without leaving large gaps.
+- Inputs are on the left and outputs on the right. Ports are two grid spaces apart vertically. The first port
+  is one space below the top of a constant or organizer and four spaces below the top of a notebook.
+- For a constant feeding a single input, align the two ports and place the constant's output two grid spaces
+  left of the input. If the constant would overlap another node, shift it up or down to the nearest clear position.
+- After a major layout change, use `layout_helper` to check for overlaps, backward edges, and long connections."""
+
 
 def create_mcp_app(container: Any, server_config: ServerConfig):
     token = mcp_bearer_token_from_env()
@@ -44,7 +69,8 @@ def create_mcp_app(container: Any, server_config: ServerConfig):
         parsed = __import__('urllib.parse', fromlist=['urlsplit']).urlsplit(server_config.dev_frontend_url)
         if parsed.scheme and parsed.netloc:
             allowed_origins.add(f'{parsed.scheme}://{parsed.netloc}')
-    server = MCPServer('BulletJournal', version='2.2.7')
+    sections = [BASE_MCP_INSTRUCTIONS, *container.template_service.provider_mcp_instructions()]
+    server = MCPServer('BulletJournal', version=__version__, instructions='\n\n'.join(sections))
 
     def invoke(callback, *args, **kwargs):
         async def wrapped():

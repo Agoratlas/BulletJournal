@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +12,7 @@ from bulletjournal.api.app import create_app
 from bulletjournal.config import ServerConfig, mcp_enabled_from_env
 from bulletjournal.domain.models import Edge
 from bulletjournal.mcp.server import (
+    BASE_MCP_INSTRUCTIONS,
     McpGraphOperation,
     _layout_helper,
     _move_nodes_in_rectangle,
@@ -84,8 +87,19 @@ def test_mcp_route_is_disabled_by_default(monkeypatch, tmp_path: Path) -> None:
     assert '/mcp' not in [getattr(route, 'path', None) for route in app.routes]
 
 
-def test_mcp_initialization_and_discovery(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize('with_providers', [False, True])
+def test_mcp_initialization_and_discovery(monkeypatch, tmp_path: Path, with_providers: bool) -> None:
     monkeypatch.setenv('BULLETJOURNAL_ENABLE_MCP', 'true')
+    expected = BASE_MCP_INSTRUCTIONS
+    if with_providers:
+        providers = [
+            SimpleNamespace(mcp_instructions='  First provider.\n'),
+            SimpleNamespace(),
+            SimpleNamespace(mcp_instructions='  '),
+            SimpleNamespace(mcp_instructions='Second provider.'),
+        ]
+        monkeypatch.setattr('bulletjournal.services.template_service.discover_template_providers', lambda: providers)
+        expected += '\n\nFirst provider.\n\nSecond provider.'
     project = init_project_root(tmp_path / 'project')
     app = create_app(project_path=project.root, server_config=ServerConfig(base_path='/p/demo'))
     request = {
@@ -109,6 +123,8 @@ def test_mcp_initialization_and_discovery(monkeypatch, tmp_path: Path) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload['result']['serverInfo']['name'] == 'BulletJournal'
+    assert payload['result']['serverInfo']['version'] == version('bulletjournal-editor')
+    assert payload['result']['instructions'] == expected
 
 
 def test_mcp_tool_discovery_documents_closed_values_and_workflows(monkeypatch, tmp_path: Path) -> None:

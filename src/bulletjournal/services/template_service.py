@@ -80,6 +80,14 @@ class TemplateService:
         self._notebook_metadata = self._load_notebook_metadata()
         self._templates = self._build_template_list()
 
+    def provider_mcp_instructions(self) -> list[str]:
+        sections = []
+        for provider in self._providers:
+            text = getattr(provider, 'mcp_instructions', None)
+            if isinstance(text, str) and text.strip():
+                sections.append(text.strip())
+        return sections
+
     def list_templates(self) -> list[dict[str, Any]]:
         return deepcopy(self._templates)
 
