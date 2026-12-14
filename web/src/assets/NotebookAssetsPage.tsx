@@ -31,7 +31,7 @@ export function NotebookAssetsPage({
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
   const assetsQuery = useQuery({
     queryKey: ['node-assets', nodeId],
-    queryFn: () => listNodeAssets(nodeId),
+    queryFn: ({ signal }) => listNodeAssets(nodeId, signal),
     retry: false,
   })
   const assets = assetsQuery.data ?? []

@@ -146,13 +146,13 @@ export function DataFrameAssetPanel({
       overrideValidationKey,
       stableValueKey(preparePanelContext),
     ],
-    queryFn: () => (prepare ?? prepareAsset)(prepareNodeId, prepareAssetName, {
+    queryFn: ({ signal }) => (prepare ?? prepareAsset)(prepareNodeId, prepareAssetName, {
       asset_version_id: asset.current_asset_version_id,
       modifier_overrides: modifierOverrides,
       transient_modifiers: {},
       panel_context: preparePanelContext,
       persisted_override_schema_hash: persistedState?.override_schema_hash ?? null,
-    }),
+    }, signal),
     enabled: asset.current_asset_version_id !== null,
     placeholderData: (previousData) => previousData,
     retry: false,

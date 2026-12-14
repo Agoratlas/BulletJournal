@@ -58,7 +58,7 @@ export function DashboardPage({
   const sourceAssetQueries = useQueries({
     queries: sources.map((source) => ({
       queryKey: ['node-assets', source.node_id],
-      queryFn: () => listNodeAssets(source.node_id),
+      queryFn: ({ signal }) => listNodeAssets(source.node_id, signal),
       retry: false,
     })),
   })

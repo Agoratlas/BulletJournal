@@ -6,7 +6,7 @@ import { AssetPanel } from './AssetPanel'
 export function NotebookAssetPanels({ nodeId }: { nodeId: string }) {
   const assetsQuery = useQuery({
     queryKey: ['node-assets', nodeId],
-    queryFn: () => listNodeAssets(nodeId),
+    queryFn: ({ signal }) => listNodeAssets(nodeId, signal),
     retry: false,
   })
   const assets = assetsQuery.data ?? []

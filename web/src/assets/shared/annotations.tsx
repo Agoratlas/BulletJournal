@@ -9,7 +9,7 @@ function useAssetAnnotation(asset: AssetRecord) {
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['node-assets', asset.node_id],
-    queryFn: () => listNodeAssets(asset.node_id),
+    queryFn: ({ signal }) => listNodeAssets(asset.node_id, signal),
     enabled: asset.annotation !== undefined,
     refetchOnMount: false,
     select: (assets) => assets.find((entry) => entry.asset_name === asset.asset_name)?.annotation,

@@ -199,7 +199,7 @@ export type InteractiveAssetPanelProps = {
     transient_modifiers?: Record<string, unknown>
     panel_context?: Record<string, unknown> | null
     persisted_override_schema_hash?: string | null
-  }) => Promise<AssetPrepareResponse>
+  }, signal?: AbortSignal) => Promise<AssetPrepareResponse>
 }
 
 export type DatavizAssetPanelProps = InteractiveAssetPanelProps & {

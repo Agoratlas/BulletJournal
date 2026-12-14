@@ -177,6 +177,8 @@ const DASHBOARD_NODE_HEIGHT = GRID_SIZE * 7
 const PLACEMENT_PADDING = 40
 const PLACEMENT_SEARCH_STEP = GRID_SIZE * 2
 const MAX_PLACEMENT_RINGS = 24
+const ASSET_REFRESH_BATCH_MS = 250
+const GRAPH_HISTORY_LIMIT = 100
 const SUPPORTED_CONSTANT_DATA_TYPES = new Set<ConstantValueType>(['int', 'float', 'bool', 'str', 'list', 'dict', 'file', 'pandas.DataFrame'])
 
 type PlacementRect = {
@@ -786,6 +788,63 @@ function App() {
     }
     const source = new EventSource(appUrl('/api/v1/events'))
     eventSourceRef.current = source
+    let pendingAssetLists = new Set<string | null>()
+    let pendingAssetPrepares = new Map<string, Set<string>>()
+    let refreshAllAssetPrepares = false
+    let assetRefreshTimer: number | undefined
+    let assetRefreshInFlight = false
+    let disposed = false
+
+    function scheduleAssetRefresh() {
+      if (disposed || assetRefreshTimer !== undefined || assetRefreshInFlight || !pendingAssetLists.size) {
+        return
+      }
+      assetRefreshTimer = window.setTimeout(() => void flushAssetRefresh(), ASSET_REFRESH_BATCH_MS)
+    }
+
+    async function flushAssetRefresh() {
+      assetRefreshTimer = undefined
+      assetRefreshInFlight = true
+      const assetLists = pendingAssetLists
+      const assetPrepares = pendingAssetPrepares
+      const allAssetPrepares = refreshAllAssetPrepares
+      pendingAssetLists = new Set()
+      pendingAssetPrepares = new Map()
+      refreshAllAssetPrepares = false
+      try {
+        await queryClient.invalidateQueries({
+          predicate: ({ queryKey: [kind, nodeId, assetName] }) => {
+            if (kind === 'node-assets') {
+              return assetLists.has(null) || (typeof nodeId === 'string' && assetLists.has(nodeId))
+            }
+            return kind === 'asset-prepare' && (allAssetPrepares || (
+              typeof nodeId === 'string' && typeof assetName === 'string'
+              && assetPrepares.get(nodeId)?.has(assetName) === true
+            ))
+          },
+        })
+      } finally {
+        assetRefreshInFlight = false
+        scheduleAssetRefresh()
+      }
+    }
+
+    // Omit the asset name for list-only changes; null invalidates all prepared assets.
+    function queueAssetRefresh(nodeId: string | null, assetName?: string | null) {
+      pendingAssetLists.add(nodeId)
+      if (assetName !== undefined && !refreshAllAssetPrepares) {
+        if (!nodeId || !assetName) {
+          refreshAllAssetPrepares = true
+          pendingAssetPrepares.clear()
+        } else {
+          const names = pendingAssetPrepares.get(nodeId) ?? new Set<string>()
+          names.add(assetName)
+          pendingAssetPrepares.set(nodeId, names)
+        }
+      }
+      scheduleAssetRefresh()
+    }
+
     source.onopen = () => {
       if (hadEventConnectionRef.current) {
         dismissClientNotice('connection-sse-disconnected')
@@ -828,34 +887,21 @@ function App() {
       }
 
       if (eventType === 'asset.annotation_updated') {
-        void queryClient.invalidateQueries({ queryKey: ['node-assets', nodeId], exact: true })
+        if (nodeId) {
+          queueAssetRefresh(nodeId)
+        }
         return
       }
 
       if (eventType === 'asset.state_changed' || eventType === 'asset.version_created') {
-        if (nodeId) {
-          void queryClient.invalidateQueries({ queryKey: ['node-assets', nodeId], exact: true })
-        } else {
-          void queryClient.invalidateQueries({ queryKey: ['node-assets'] })
-        }
-        if (nodeId && assetName) {
-          void queryClient.invalidateQueries({
-            predicate: (query) => Array.isArray(query.queryKey)
-              && query.queryKey[0] === 'asset-prepare'
-              && query.queryKey[1] === nodeId
-              && query.queryKey[2] === assetName,
-          })
-        } else {
-          void queryClient.invalidateQueries({ queryKey: ['asset-prepare'] })
-        }
+        queueAssetRefresh(nodeId, assetName)
         void scheduleSnapshotRefresh()
         return
       }
 
       if (eventType === 'notebook.reparsed' || eventType === 'message') {
         void queryClient.invalidateQueries({ queryKey: ['dashboard', FAVORITES_DASHBOARD_ID], exact: true })
-        void queryClient.invalidateQueries({ queryKey: ['node-assets'] })
-        void queryClient.invalidateQueries({ queryKey: ['asset-prepare'] })
+        queueAssetRefresh(null, null)
         void scheduleSnapshotRefresh()
         return
       }
@@ -890,7 +936,7 @@ function App() {
 
       if (eventType === 'graph.updated') {
         void queryClient.invalidateQueries({ queryKey: ['dashboard', FAVORITES_DASHBOARD_ID], exact: true })
-        void queryClient.invalidateQueries({ queryKey: ['node-assets'] })
+        queueAssetRefresh(null)
         processGraphUpdatedEvent(eventGraphVersion)
         return
       }
@@ -925,6 +971,8 @@ function App() {
       void scheduleSnapshotRefresh()
     }
     return () => {
+      disposed = true
+      window.clearTimeout(assetRefreshTimer)
       for (const eventType of SNAPSHOT_REFRESH_EVENTS) {
         source.removeEventListener(eventType, refreshSnapshot)
       }
@@ -2712,7 +2760,7 @@ function App() {
             })
             .filter((entry): entry is GraphHistoryEntry => Boolean(entry))
           if (historyEntries.length) {
-            setGraphHistoryPast((current) => [...current, ...historyEntries])
+            setGraphHistoryPast((current) => [...current, ...historyEntries].slice(-GRAPH_HISTORY_LIMIT))
             setGraphHistoryFuture([])
           }
           batch.forEach((mutation) => mutation.onSuccess?.())
@@ -4532,7 +4580,7 @@ function App() {
       applySelection(nextNodeIds, [], { openInspector: nextNodeIds.length === 1 })
       setPasteSequence((current) => current + 1)
       if (history) {
-        setGraphHistoryPast((current) => [...current, history])
+        setGraphHistoryPast((current) => [...current, history].slice(-GRAPH_HISTORY_LIMIT))
         setGraphHistoryFuture([])
       }
     }
@@ -4625,7 +4673,7 @@ function App() {
       return
     }
     setGraphHistoryFuture((current) => current.slice(1))
-    setGraphHistoryPast((current) => [...current, nextEntry])
+    setGraphHistoryPast((current) => [...current, nextEntry].slice(-GRAPH_HISTORY_LIMIT))
     applySelection([], [], { openInspector: false })
   }
 

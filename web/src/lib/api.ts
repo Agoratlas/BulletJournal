@@ -344,8 +344,8 @@ export async function setNodeOutputsState(nodeId: string, state: 'ready' | 'stal
   })
 }
 
-export async function listNodeAssets(nodeId: string): Promise<AssetRecord[]> {
-  return request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/assets`)
+export async function listNodeAssets(nodeId: string, signal?: AbortSignal): Promise<AssetRecord[]> {
+  return request(`/api/v1/nodes/${encodeURIComponent(nodeId)}/assets`, { signal })
 }
 
 export async function patchAssetAnnotation(
@@ -369,10 +369,12 @@ export async function prepareAsset(
     panel_context?: Record<string, unknown> | null
     persisted_override_schema_hash?: string | null
   },
+  signal?: AbortSignal,
 ): Promise<AssetPrepareResponse> {
   return request(`/api/v1/assets/${encodeURIComponent(nodeId)}/${encodeURIComponent(assetName)}/prepare`, {
     method: 'POST',
     body: JSON.stringify(payload),
+    signal,
   })
 }
 
@@ -411,10 +413,12 @@ export async function prepareArtifactDataFrame(
     modifier_overrides?: Record<string, unknown>
     transient_modifiers?: Record<string, unknown>
   },
+  signal?: AbortSignal,
 ): Promise<AssetPrepareResponse> {
   return request(`/api/v1/artifacts/${encodeURIComponent(nodeId)}/${encodeURIComponent(artifactName)}/prepare`, {
     method: 'POST',
     body: JSON.stringify(payload),
+    signal,
   })
 }
 

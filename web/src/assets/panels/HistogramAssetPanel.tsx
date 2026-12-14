@@ -208,7 +208,7 @@ export function HistogramAssetPanel({
       overrideValidationKey,
       stableValueKey(preparePanelContext),
     ],
-    queryFn: () => prepareAsset(prepareNodeId, prepareAssetName, {
+    queryFn: ({ signal }) => prepareAsset(prepareNodeId, prepareAssetName, {
       asset_version_id: asset.current_asset_version_id,
       modifier_overrides: modifierOverrides,
       transient_modifiers: currentHistogramRef.current && selectedBarIndexes.length ? {
@@ -217,7 +217,7 @@ export function HistogramAssetPanel({
       } : selectedGroups.length ? { selected_groups: selectedGroups } : {},
       panel_context: preparePanelContext,
       persisted_override_schema_hash: persistedState?.override_schema_hash ?? null,
-    }),
+    }, signal),
     enabled: asset.current_asset_version_id !== null,
     placeholderData: (previousData) => previousData,
     retry: false,
