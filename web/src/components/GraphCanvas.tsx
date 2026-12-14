@@ -488,7 +488,8 @@ function OrganizerGhostHandleLayer({
 function NotebookDraftCard({ data, selected }: { data: BulletJournalNodeData; selected: boolean }) {
   const draft = data.draft!
   const ports = inputsForNode(data.node)
-  const duplicateId = data.snapshot.graph.nodes.some((node) => node.id !== draft.id && node.id === draft.nodeId)
+  // The optimistic graph already contains the notebook while creation is pending.
+  const duplicateId = !draft.busy && data.snapshot.graph.nodes.some((node) => node.id !== draft.id && node.id === draft.nodeId)
   const invalid = !draft.title.trim() || !draft.nodeId || duplicateId
   const visibleInsertIndex = data.organizerGhostInsertIndex ?? (ports.length === 0 ? 0 : null)
 
