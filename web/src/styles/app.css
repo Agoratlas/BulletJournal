@@ -3701,6 +3701,7 @@ button.queue-notebook {
 }
 
 .inspector-docs {
+  grid-auto-rows: max-content;
   max-height: 340px;
   overflow: auto;
 }
