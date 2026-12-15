@@ -52,6 +52,7 @@ import {
 } from '../shared/modifiers'
 import type { DatavizAssetPanelProps, PieChartChartOverrides, PieChartDisplaySlice, PieChartSelectionValue } from '../shared/types'
 import { DEFAULT_DATAVIZ_TABLE_PAGE_SIZE, DEFAULT_PIE_CHART_HEIGHT } from '../shared/types'
+import { PIE_LABEL_FONT_WEIGHT } from './pieLabelLayout'
 
 export function PieChartAssetPanel({
   nodeId,
@@ -686,10 +687,6 @@ export function buildPieChartVegaLiteSpec(
   const labelThreshold = pieChartPercentageValue(overrides.labelThreshold, defaultOverrides.labelThreshold, 5, 0, 100)
   const borderThickness = (optionalNonNegativeNumberFromInput(overrides.borderThickness) ?? 3) * chartScale
   const labelSize = (optionalPositiveNumberFromInput(overrides.labelSize) ?? optionalPositiveNumberFromInput(defaultOverrides.labelSize) ?? 12) * chartScale
-  const labelHalfWidth = 'min(datum.label_half_width, max(0, width - 8) / 2)'
-  const labelExtent = `((${labelHalfWidth}) * abs(sin(datum.mid_angle)) + datum.label_half_height * abs(cos(datum.mid_angle)))`
-  const requestedLabelRadius = `max(0, (${outerRadius}) * ${labelPosition / 100} ${labelPosition >= 100 ? `+ ${labelExtent}` : labelPosition < innerRadiusFraction * 100 ? `- ${labelExtent}` : ''})`
-  const labelRadius = `max(0, min(${requestedLabelRadius}, (width / 2 - (${labelHalfWidth}) - 4) / max(1e-6, abs(sin(datum.mid_angle))), (height / 2 - datum.label_half_height - 4) / max(1e-6, abs(cos(datum.mid_angle)))))`
   const opaqueLabelColor = opaqueColor(theme.axisTitleColor)
   const totalCount = displaySlices.reduce((sum, slice) => sum + slice.count, 0)
   let cumulativeCount = 0
@@ -708,7 +705,6 @@ export function buildPieChartVegaLiteSpec(
       values: displaySlices.map((slice, index) => {
         const labelText = pieChartLabelText(slice.label, slice.share, overrides.showPercentages)
         const midAngle = totalCount > 0 ? (((cumulativeCount + (slice.count / 2)) / totalCount) * Math.PI * 2) : 0
-        const labelLines = labelText.split(/\r?\n/)
         cumulativeCount += slice.count
         return {
           label: slice.label,
@@ -719,11 +715,10 @@ export function buildPieChartVegaLiteSpec(
           raw_values: slice.rawValues,
           slice_order: index,
           mid_angle: midAngle,
+          half_angle: totalCount > 0 ? (slice.count / totalCount) * Math.PI : 0,
           is_selected: pieChartSelectionIncludes(selectedCategories, slice.rawValues),
           show_label: (slice.share * 100) >= labelThreshold,
           label_text: labelText,
-          label_half_width: Math.max(...labelLines.map((line) => line.length)) * labelSize * 0.4,
-          label_half_height: labelLines.length * labelSize * 0.55,
         }
       }),
     },
@@ -760,24 +755,32 @@ export function buildPieChartVegaLiteSpec(
         },
       },
       {
-        transform: [{ filter: 'datum.show_label' }],
+        transform: [
+          { filter: 'datum.show_label' },
+          {
+            calculate: `bulletJournalPieLabelLayout(datum.label_text, datum.mid_angle, datum.half_angle, ${labelSize}, ${labelPosition}, ${outerRadius}, (${outerRadius}) * ${innerRadiusFraction}, ${borderThickness}, width, height)`,
+            as: 'label_layout',
+          },
+          { filter: 'datum.label_layout.text !== ""' },
+        ],
         mark: {
           type: 'text',
           fill: theme.axisTitleColor,
           fontSize: labelSize,
-          fontWeight: 600,
+          fontWeight: PIE_LABEL_FONT_WEIGHT,
           align: 'center',
-          baseline: 'middle',
-          limit: { expr: 'max(0, width - 8)' },
+          baseline: 'alphabetic',
+          dx: { expr: 'datum.label_layout.dx' },
+          dy: { expr: 'datum.label_layout.dy' },
         },
         encoding: {
-          theta: { field: 'mid_angle', type: 'quantitative', scale: null },
+          theta: { value: { expr: 'datum.label_layout.theta' } },
           radius: {
             value: {
-              expr: labelRadius,
+              expr: 'datum.label_layout.radius',
             },
           },
-          text: { field: 'label_text', type: 'nominal' },
+          text: { field: 'label_layout.text', type: 'nominal' },
         },
       },
     ],

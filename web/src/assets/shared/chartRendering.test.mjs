@@ -143,6 +143,76 @@ test('outside pie labels stay inside the fitted plot on narrow panels with large
   }
 })
 
+test('pie labels at 100% touch their own slice midpoint even when they need truncating', async () => {
+  const defaultsValue = defaults.defaultPieChartOverrides({}, [])
+  const overrides = { ...defaultsValue, labelPosition: 100, labelSize: '20' }
+  const slices = ['A', 'An exceptionally long director name that needs truncating', 'C', 'D'].map((label) => ({
+    label, count: 1, share: 0.25, color: '#369', rawValues: [label],
+  }))
+  const view = await render(charts[1].buildPieChartVegaLiteSpec(slices, [], theme, 260, 280,
+    overrides, defaultsValue, 1))
+  try {
+    const marks = view.scenegraph().root.items[0].items
+    const arcs = marks.find((mark) => mark.marktype === 'arc').items
+    const labels = marks.find((mark) => mark.marktype === 'text').items
+    assert.equal(labels.length, 4)
+    assert.equal(labels[0].text, 'A')
+    assert.match(labels[1].text, /…$/)
+    for (const [index, label] of labels.entries()) {
+      const arc = arcs[index]
+      const angle = (arc.startAngle + arc.endAngle) / 2
+      const edge = arc.outerRadius + arc.strokeWidth / 2
+      // In a headless view, the text box uses the canvas-free fallback dimensions.
+      const halfWidth = label.text.length * label.fontSize * 0.4
+      const halfHeight = label.fontSize * 0.55
+      const x = label.radius * Math.sin(label.theta) + label.dx
+      const y = -label.radius * Math.cos(label.theta) + label.dy - label.fontSize * 0.3
+      const contactX = Math.sign(x) * Math.max(0, Math.abs(x) - halfWidth)
+      const contactY = Math.sign(y) * Math.max(0, Math.abs(y) - halfHeight)
+      const error = Math.hypot(contactX - edge * Math.sin(angle), contactY + edge * Math.cos(angle))
+      assert.ok(error <= 0.01, `Contact point for ${label.text} missed its slice midpoint by ${error}px`)
+      assert.ok(Math.abs(x) + halfWidth <= view.width() / 2 - 4 + 0.01)
+      assert.ok(Math.abs(y) + halfHeight <= view.height() / 2 - 4 + 0.01)
+    }
+  } finally {
+    view.finalize()
+  }
+})
+
+test('outside pie labels ease across the horizontal axis while touching their own slices', async () => {
+  const defaultsValue = defaults.defaultPieChartOverrides({}, [])
+  const overrides = { ...defaultsValue, labelPosition: 100, labelSize: '20', labelThreshold: '0' }
+  const slices = [73, 3, 2, 22].map((count, index) => ({
+    label: `Label ${index}`, count, share: count / 100, color: '#369', rawValues: [index],
+  }))
+  const view = await render(charts[1].buildPieChartVegaLiteSpec(slices, [], theme, 600, 900,
+    overrides, defaultsValue, 1))
+  try {
+    const marks = view.scenegraph().root.items[0].items
+    const arcs = marks.find((mark) => mark.marktype === 'arc').items.slice(1, 3)
+    const labels = marks.find((mark) => mark.marktype === 'text').items.slice(1, 3)
+    const [lower, upper] = labels.map((label, index) => {
+      const arc = arcs[index]
+      const halfWidth = label.text.length * label.fontSize * 0.4
+      const halfHeight = label.fontSize * 0.55
+      const x = label.radius * Math.sin(label.theta) + label.dx
+      const y = -label.radius * Math.cos(label.theta) + label.dy - label.fontSize * 0.3
+      const contactX = x + halfWidth
+      const contactY = Math.sign(y) * Math.max(0, Math.abs(y) - halfHeight)
+      const angle = Math.atan2(contactX, -contactY) + 2 * Math.PI
+      assert.ok(Math.abs(Math.hypot(contactX, contactY) - arc.outerRadius - arc.strokeWidth / 2) <= 0.01)
+      assert.ok(angle >= Math.min(arc.startAngle, arc.endAngle) && angle <= Math.max(arc.startAngle, arc.endAngle))
+      return { y, halfHeight }
+    })
+    const gap = lower.y - lower.halfHeight - (upper.y + upper.halfHeight)
+    const midpointGap = (arcs[1].outerRadius + arcs[1].strokeWidth / 2)
+      * (Math.cos((arcs[1].startAngle + arcs[1].endAngle) / 2) - Math.cos((arcs[0].startAngle + arcs[0].endAngle) / 2))
+    assert.ok(gap >= 0 && gap < midpointGap - 5, `Unexpected gap across the axis: ${gap}px`)
+  } finally {
+    view.finalize()
+  }
+})
+
 test('horizontal X labels are centered below their ticks with or without category grid lines', async () => {
   const published = defaults.defaultBarChartChartOverrides({}, [])
   for (const showGridLines of [false, true]) {
