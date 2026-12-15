@@ -1290,6 +1290,8 @@ def test_runtime_context_finalize_asset_push_persists_pie_chart_asset(tmp_path) 
             category='segment',
             color='tone',
             inner_radius=0.35,
+            base_angle=127.5,
+            clockwise_order=False,
             label_size=14,
             label_threshold=7,
             label_position=130,
@@ -1320,6 +1322,8 @@ def test_runtime_context_finalize_asset_push_persists_pie_chart_asset(tmp_path) 
         {'value': 'c', 'color': '#0000ff'},
     ]
     assert head['default_modifiers']['inner_radius'] == 0.35
+    assert head['default_modifiers']['base_angle'] == 127.5
+    assert head['default_modifiers']['clockwise_order'] is False
     assert head['default_modifiers']['label_size'] == 14
     assert head['default_modifiers']['label_threshold'] == 7
     assert head['default_modifiers']['label_position'] == 130
@@ -1332,6 +1336,8 @@ def test_runtime_context_finalize_asset_push_persists_pie_chart_asset(tmp_path) 
     assert head['default_modifiers']['title']['position'] == 'bottom'
     assert {entry['id'] for entry in head['modifier_schema']} >= {
         'inner_radius',
+        'base_angle',
+        'clockwise_order',
         'label_size',
         'label_threshold',
         'label_position',

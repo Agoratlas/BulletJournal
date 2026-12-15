@@ -122,6 +122,8 @@ export type ScatterPlotChartOverrides = SharedChartOverrides & {
 
 export type PieChartChartOverrides = {
   innerRadius: string
+  baseAngle: number
+  clockwiseOrder: boolean
   labelSize: string
   labelThreshold: string
   labelPosition: number

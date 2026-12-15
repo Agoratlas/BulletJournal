@@ -589,6 +589,8 @@ assets.PieChart(
 ### Modifiers
 
 - `inner_radius`: size of the center hole, from `0` for a full pie to `1` for the maximum hole. Default: `0.5`.
+- `base_angle`: where the first slice starts, measured clockwise in degrees from the top (`0` to `360`). Default: `0`.
+- `clockwise_order`: draw slices clockwise from the base angle when `True`, or counterclockwise when `False`. Default: `True`.
 - `label_size`: slice label size. It must be at least `1`. Default: `20`.
 - `label_threshold`: hides labels for slices smaller than this percentage, from `0` to `100`. Default: `5`.
 - `label_position`: label distance from the center as a percentage of the outer radius, from `0` to `200`. Default: `102`.

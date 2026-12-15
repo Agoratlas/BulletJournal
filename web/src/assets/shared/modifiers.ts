@@ -164,8 +164,11 @@ export function defaultPieChartOverrides(
   defaultModifiers: Record<string, unknown>,
   modifierSchema: Array<Record<string, unknown>>,
 ): PieChartChartOverrides {
+  const clockwiseOrder = modifierDefaultValue(defaultModifiers, modifierSchema, 'clockwise_order')
   return {
     innerRadius: numericInputString(modifierDefaultValue(defaultModifiers, modifierSchema, 'inner_radius'), '0.5'),
+    baseAngle: clampNumberToRange(modifierDefaultValue(defaultModifiers, modifierSchema, 'base_angle'), 0, 0, 360),
+    clockwiseOrder: typeof clockwiseOrder === 'boolean' ? clockwiseOrder : true,
     labelSize: numericInputString(modifierDefaultValue(defaultModifiers, modifierSchema, 'label_size'), '12'),
     labelThreshold: numericInputString(modifierDefaultValue(defaultModifiers, modifierSchema, 'label_threshold'), '5'),
     labelPosition: clampNumberToRange(modifierDefaultValue(defaultModifiers, modifierSchema, 'label_position'), 105, 0, 200, true),
@@ -236,6 +239,8 @@ export function pieChartOverridesFromModifiers(
   const defaults = defaultPieChartOverrides(defaultModifiers, modifierSchema)
   return {
     innerRadius: numericInputString(mergedModifierValue(defaultModifiers.inner_radius, modifierOverrides.inner_radius), defaults.innerRadius),
+    baseAngle: clampNumberToRange(modifierOverrides.base_angle, defaults.baseAngle, 0, 360),
+    clockwiseOrder: typeof modifierOverrides.clockwise_order === 'boolean' ? modifierOverrides.clockwise_order : defaults.clockwiseOrder,
     labelSize: numericInputString(mergedModifierValue(defaultModifiers.label_size, modifierOverrides.label_size), defaults.labelSize),
     labelThreshold: numericInputString(mergedModifierValue(defaultModifiers.label_threshold, modifierOverrides.label_threshold), defaults.labelThreshold),
     labelPosition: clampNumberToRange(mergedModifierValue(defaultModifiers.label_position, modifierOverrides.label_position), defaults.labelPosition, 0, 200, true),
@@ -317,6 +322,8 @@ export function serializeScatterPlotChartModifierValues(overrides: ScatterPlotCh
 export function serializePieChartModifierValues(overrides: PieChartChartOverrides): Record<string, unknown> {
   return {
     inner_radius: optionalNumberFromInput(overrides.innerRadius),
+    base_angle: overrides.baseAngle,
+    clockwise_order: overrides.clockwiseOrder,
     label_size: optionalNumberFromInput(overrides.labelSize),
     label_threshold: optionalNumberFromInput(overrides.labelThreshold),
     label_position: overrides.labelPosition,

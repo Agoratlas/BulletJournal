@@ -213,6 +213,41 @@ test('outside pie labels ease across the horizontal axis while touching their ow
   }
 })
 
+test('pie orientation rotates and reverses arcs and their labels together', async () => {
+  const defaultsValue = defaults.defaultPieChartOverrides({}, [])
+  assert.equal(defaultsValue.baseAngle, 0)
+  assert.equal(defaultsValue.clockwiseOrder, true)
+  const slices = [1, 3].map((count, index) => ({
+    label: `Slice ${index}`, count, share: count / 4, color: '#369', rawValues: [index],
+  }))
+  for (const [baseAngle, clockwiseOrder] of [[0, true], [127.5, true], [127.5, false], [360, false]]) {
+    const overrides = defaults.pieChartOverridesFromModifiers({}, {
+      base_angle: baseAngle, clockwise_order: clockwiseOrder, label_position: 80,
+    }, [])
+    const serialized = defaults.serializePieChartModifierValues(overrides)
+    assert.equal(serialized.base_angle, baseAngle)
+    assert.equal(serialized.clockwise_order, clockwiseOrder)
+    const view = await render(charts[1].buildPieChartVegaLiteSpec(slices, [], theme, 350, 500,
+      overrides, defaultsValue, 1))
+    try {
+      const marks = view.scenegraph().root.items[0].items
+      const arcs = marks.find((mark) => mark.marktype === 'arc').items
+      const labels = marks.find((mark) => mark.marktype === 'text').items
+      const base = baseAngle * Math.PI / 180
+      const direction = clockwiseOrder ? 1 : -1
+      const bounds = [base, base + direction * Math.PI / 2, base + direction * 2 * Math.PI]
+      for (const [index, arc] of arcs.entries()) {
+        const [start, end] = bounds.slice(index, index + 2).sort((a, b) => a - b)
+        assert.ok(Math.abs(Math.min(arc.startAngle, arc.endAngle) - start) < 1e-9)
+        assert.ok(Math.abs(Math.max(arc.startAngle, arc.endAngle) - end) < 1e-9)
+        assert.ok(Math.abs(labels[index].theta - (start + end) / 2) < 1e-9)
+      }
+    } finally {
+      view.finalize()
+    }
+  }
+})
+
 test('horizontal X labels are centered below their ticks with or without category grid lines', async () => {
   const published = defaults.defaultBarChartChartOverrides({}, [])
   for (const showGridLines of [false, true]) {

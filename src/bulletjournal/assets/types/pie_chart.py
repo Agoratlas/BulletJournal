@@ -68,8 +68,8 @@ class PieChart(BaseAsset):
     - ``category``: Column name whose distinct values define the slices.
     - ``color``: Optional color column name or dictionary mapping category values to CSS colors;
       a color column must assign one non-empty color string per category.
-    - ``**modifier_kwargs``: Initial display settings, such as ``inner_radius``, ``show_percentages``,
-      ``merge_threshold``, ``category_order``, ``title``, or ``highlights``.
+    - ``**modifier_kwargs``: Initial display settings, such as ``inner_radius``, ``base_angle``,
+      ``clockwise_order``, ``show_percentages``, ``category_order``, ``title``, or ``highlights``.
     """
 
     dataframe: pd.DataFrame
@@ -110,6 +110,8 @@ def validate_pie_chart_modifier_defaults(value: dict[str, object] | None) -> Non
         value,
         allowed_keys={
             'inner_radius',
+            'base_angle',
+            'clockwise_order',
             'label_size',
             'label_threshold',
             'label_position',
@@ -130,6 +132,12 @@ def validate_pie_chart_modifier_defaults(value: dict[str, object] | None) -> Non
         validate_number(value['inner_radius'], label='Pie chart modifier `inner_radius`')
         if float(value['inner_radius']) < 0 or float(value['inner_radius']) > 1:
             raise TypeError('Pie chart modifier `inner_radius` must be between 0 and 1.')
+    if 'base_angle' in value:
+        validate_number(value['base_angle'], label='Pie chart modifier `base_angle`')
+        if not 0 <= value['base_angle'] <= 360:
+            raise TypeError('Pie chart modifier `base_angle` must be between 0 and 360.')
+    if 'clockwise_order' in value and not isinstance(value['clockwise_order'], bool):
+        raise TypeError('Pie chart modifier `clockwise_order` must be a bool.')
     if 'label_size' in value:
         validate_number(value['label_size'], label='Pie chart modifier `label_size`')
         if float(value['label_size']) < 1:
@@ -243,6 +251,8 @@ def pie_chart_modifier_defaults(*, title: str, category_column: str) -> dict[str
     del category_column
     return {
         'inner_radius': 0.5,
+        'base_angle': 0,
+        'clockwise_order': True,
         'label_size': 20,
         'label_threshold': 5,
         'label_position': 102,
@@ -268,6 +278,25 @@ def pie_chart_modifier_schema(default_modifiers: dict[str, Any]) -> list[dict[st
             'min_value': 0,
             'max_value': 1,
             'step': 0.05,
+        },
+        {
+            'id': 'base_angle',
+            'title': 'Base angle',
+            'kind': 'float',
+            'category': 'saved_view',
+            'server_targets': [],
+            'default_value': default_modifiers['base_angle'],
+            'min_value': 0,
+            'max_value': 360,
+            'step': 1,
+        },
+        {
+            'id': 'clockwise_order',
+            'title': 'Clockwise order',
+            'kind': 'bool',
+            'category': 'saved_view',
+            'server_targets': [],
+            'default_value': default_modifiers['clockwise_order'],
         },
         {
             'id': 'label_threshold',

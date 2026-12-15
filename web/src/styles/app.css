@@ -6418,8 +6418,12 @@ button.asset-panel-action-button {
   background: color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
+.asset-markdown-panel .simple-markdown a,
 .asset-table-cell-link {
   color: var(--run);
+}
+
+.asset-table-cell-link {
   text-decoration: underline;
   text-underline-offset: 2px;
 }

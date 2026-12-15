@@ -341,6 +341,29 @@ export function PieChartAssetPanel({
         </label>
 
         <label className="asset-dataviz-field">
+          <span className={modifierFieldLabelClassName(chartOverrides.baseAngle !== chartOverrideDefaults.baseAngle)}>{modifierTitle(asset.modifier_schema, 'base_angle', 'Base angle')}</span>
+          <div className="asset-dataviz-slider-field">
+            <input
+              type="range"
+              min={0}
+              max={360}
+              value={chartOverrides.baseAngle}
+              onChange={(event) => setChartOverrides((current) => ({ ...current, baseAngle: Number(event.target.value) }))}
+            />
+            <strong>{chartOverrides.baseAngle}°</strong>
+          </div>
+        </label>
+
+        <label className="asset-dataviz-checkbox-field">
+          <input
+            type="checkbox"
+            checked={chartOverrides.clockwiseOrder}
+            onChange={(event) => setChartOverrides((current) => ({ ...current, clockwiseOrder: event.target.checked }))}
+          />
+          <span className={modifierFieldLabelClassName(chartOverrides.clockwiseOrder !== chartOverrideDefaults.clockwiseOrder)}>{modifierTitle(asset.modifier_schema, 'clockwise_order', 'Clockwise order')}</span>
+        </label>
+
+        <label className="asset-dataviz-field">
           <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.labelPosition, chartOverrideDefaults.labelPosition))}>{modifierTitle(asset.modifier_schema, 'label_position', 'Label position')}</span>
           <div className="asset-dataviz-slider-field">
             <input
@@ -689,6 +712,8 @@ export function buildPieChartVegaLiteSpec(
   const labelSize = (optionalPositiveNumberFromInput(overrides.labelSize) ?? optionalPositiveNumberFromInput(defaultOverrides.labelSize) ?? 12) * chartScale
   const opaqueLabelColor = opaqueColor(theme.axisTitleColor)
   const totalCount = displaySlices.reduce((sum, slice) => sum + slice.count, 0)
+  const baseAngle = overrides.baseAngle * Math.PI / 180
+  const anglePerCount = totalCount > 0 ? ((overrides.clockwiseOrder ? 2 : -2) * Math.PI) / totalCount : 0
   let cumulativeCount = 0
   return {
     $schema: 'https://vega.github.io/schema/vega-lite/v6.json',
@@ -702,10 +727,11 @@ export function buildPieChartVegaLiteSpec(
     title: buildChartTitle(overrides.title, defaultOverrides.title.text, chartScale),
     config: buildVegaLiteChartConfig(theme, chartScale),
     data: {
-      values: displaySlices.map((slice, index) => {
+      values: displaySlices.map((slice) => {
         const labelText = pieChartLabelText(slice.label, slice.share, overrides.showPercentages)
-        const midAngle = totalCount > 0 ? (((cumulativeCount + (slice.count / 2)) / totalCount) * Math.PI * 2) : 0
+        const startAngle = baseAngle + cumulativeCount * anglePerCount
         cumulativeCount += slice.count
+        const endAngle = baseAngle + cumulativeCount * anglePerCount
         return {
           label: slice.label,
           count: slice.count,
@@ -713,9 +739,10 @@ export function buildPieChartVegaLiteSpec(
           share_label: formatPieChartShare(slice.share),
           color: slice.color,
           raw_values: slice.rawValues,
-          slice_order: index,
-          mid_angle: midAngle,
-          half_angle: totalCount > 0 ? (slice.count / totalCount) * Math.PI : 0,
+          start_angle: Math.min(startAngle, endAngle),
+          end_angle: Math.max(startAngle, endAngle),
+          mid_angle: (startAngle + endAngle) / 2,
+          half_angle: Math.abs(endAngle - startAngle) / 2,
           is_selected: pieChartSelectionIncludes(selectedCategories, slice.rawValues),
           show_label: (slice.share * 100) >= labelThreshold,
           label_text: labelText,
@@ -732,8 +759,8 @@ export function buildPieChartVegaLiteSpec(
           strokeWidth: borderThickness,
         },
         encoding: {
-          theta: { field: 'count', type: 'quantitative', stack: true },
-          order: { field: 'slice_order', type: 'quantitative', sort: 'ascending' },
+          theta: { field: 'end_angle', type: 'quantitative', stack: null, scale: null },
+          theta2: { field: 'start_angle' },
           color: {
             field: 'color',
             type: 'nominal',
