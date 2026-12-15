@@ -11,7 +11,7 @@ from typing import Any
 
 import pandas as pd
 
-from bulletjournal.datasets import Dataset
+from bulletjournal.datasets import Dataset, DatasetValidationError
 from bulletjournal.domain.enums import ArtifactRole, ArtifactState, LineageMode, NodeKind, StorageKind
 from bulletjournal.domain.errors import InvalidRequestError, NotFoundError
 from bulletjournal.domain.graph_bindings import resolve_input_binding
@@ -44,7 +44,7 @@ class ArtifactService:
         if node.kind != NodeKind.CONSTANT:
             raise InvalidRequestError(f'Node `{node_id}` is not a constant block.')
         data_type = constant_data_type(node)
-        if data_type in {'file', 'pandas.DataFrame'}:
+        if data_type == 'file' or is_tabular(data_type):
             raise InvalidRequestError(f'Constant block `{node_id}` does not have a JSON-copyable value.')
         head = self.get_artifact(node_id, constant_artifact_name(node))
         artifact_hash = head.get('artifact_hash')
@@ -74,6 +74,7 @@ class ArtifactService:
             raise NotFoundError(f'No `{stream}` execution log found for node `{node_id}`.')
         return {'node_id': node_id, 'stream': stream, **summary, 'filename': log_path.name}
 
+    @synchronized_with_execution
     def upload_file(
         self,
         node_id: str,
@@ -81,7 +82,7 @@ class ArtifactService:
         content: bytes,
         mime_type: str | None = None,
         *,
-        dataframe_format: str = 'csv_comma',
+        dataframe_format: str | None = None,
     ) -> dict[str, Any]:
         node = self.project_service.get_node(node_id)
         blockers = self.project_service.frozen_block_blockers_for_stale_roots([node_id])
@@ -89,6 +90,8 @@ class ArtifactService:
             raise InvalidRequestError(self.project_service.freeze_block_message(blockers))
         if node.kind != NodeKind.CONSTANT:
             raise InvalidRequestError(f'Node `{node_id}` does not support file uploads.')
+        if '\0' in filename:
+            raise InvalidRequestError('Upload filenames cannot contain null characters.')
         data_type = constant_data_type(node)
         if data_type == 'file':
             persisted = self._persist_uploaded_file(filename=filename, content=content)
@@ -96,21 +99,43 @@ class ArtifactService:
             persisted = self._persist_uploaded_dataframe(
                 filename=filename,
                 content=content,
-                dataframe_format=dataframe_format,
+                dataframe_format=dataframe_format or 'csv_comma',
             )
+        elif is_tabular(data_type):
+            if Path(filename).suffix.lower() != '.parquet' or dataframe_format not in {None, 'parquet'}:
+                raise InvalidRequestError('Dataset uploads require a typed `.parquet` file.')
+            try:
+                persisted = self.project_service.require_project().object_store.persist_dataset_parquet(
+                    content, data_type
+                )
+            except (DatasetValidationError, TypeError) as exc:
+                raise InvalidRequestError(f'Failed to import Dataset: {exc}') from exc
+            mime_type = 'application/vnd.apache.parquet'
         else:
             raise InvalidRequestError(
                 f'Constant block `{node_id}` expects `{data_type}` and cannot accept uploaded files.'
             )
         upload_warning = persisted.pop('upload_warning', None)
-        result = self._save_managed_artifact(
-            node_id=node_id,
-            artifact_name=constant_artifact_name(node),
-            persisted=persisted,
-            source_hash=f'constant:{data_type}',
-            mime_type=mime_type,
-            original_filename=filename,
-        )
+        artifact_name = constant_artifact_name(node)
+        previous = self.project_service.require_project().state_db.get_artifact_head(node_id, artifact_name)
+        if (
+            previous
+            and previous['state'] == ArtifactState.READY.value
+            and previous['artifact_hash'] == persisted['artifact_hash']
+            and previous['data_type'] == persisted['data_type']
+            and (previous['preview'] or {}).get('original_filename') == filename
+            and (mime_type is None or previous['mime_type'] == mime_type)
+        ):
+            result = previous
+        else:
+            result = self._save_managed_artifact(
+                node_id=node_id,
+                artifact_name=artifact_name,
+                persisted=persisted,
+                source_hash=f'constant:{data_type}',
+                mime_type=mime_type,
+                original_filename=filename,
+            )
         self.project_service.dismiss_undefined_constant_notice(node_id)
         if upload_warning:
             result['upload_warning'] = upload_warning
@@ -132,7 +157,7 @@ class ArtifactService:
         if blockers:
             raise InvalidRequestError(self.project_service.freeze_block_message(blockers))
         data_type = constant_data_type(node)
-        if data_type in {'file', 'pandas.DataFrame'}:
+        if data_type == 'file' or is_tabular(data_type):
             raise InvalidRequestError(
                 f'Constant block `{node_id}` expects `{data_type}` and must be populated from an uploaded file.'
             )
@@ -276,18 +301,19 @@ class ArtifactService:
             source_hash=source_hash,
             graph_version=int(self.project_service.graph().meta['graph_version']),
         )
+        filename = original_filename or artifact_name
+        mime_type = mime_type or persisted.get('mime_type') or mimetypes.guess_type(filename)[0]
+        preview = {**(persisted.get('preview') or {}), 'uploaded_at': utc_now_iso()}
+        if original_filename:
+            preview['original_filename'] = original_filename
         project.state_db.upsert_artifact_object(
             persisted['artifact_hash'],
             persisted['storage_kind'],
             persisted['data_type'],
             persisted['size_bytes'],
             persisted.get('extension'),
-            mime_type or persisted.get('mime_type') or mimetypes.guess_type(original_filename or artifact_name)[0],
-            {
-                **(persisted.get('preview') or {}),
-                **({'original_filename': original_filename} if original_filename else {}),
-                'uploaded_at': utc_now_iso(),
-            },
+            mime_type,
+            preview,
         )
         previous = project.state_db.get_artifact_head(node_id, artifact_name)
         version_id = project.state_db.create_artifact_version(
@@ -303,6 +329,16 @@ class ArtifactService:
             warnings=[],
             state=ArtifactState.READY,
             publication_id=str(publication['publication_id']),
+            # The same bytes can be uploaded as a File and as a typed value.
+            upload_metadata={
+                'data_type': persisted['data_type'],
+                'storage_kind': persisted['storage_kind'],
+                'extension': persisted.get('extension'),
+                'mime_type': mime_type,
+                'preview': preview,
+            }
+            if original_filename
+            else None,
         )
         graph = self.project_service.graph()
         from bulletjournal.execution.planner import downstream_closure

@@ -1,3 +1,5 @@
+import { useState, type ReactNode } from 'react'
+
 import type { ArtifactRecord, AssetRecord, TypeCatalog } from '../lib/types'
 import { isTabularArtifact } from '../lib/typeCompatibility'
 import { typeColor } from '../lib/typeColors'
@@ -6,6 +8,7 @@ import { DATAFRAME_CSV_DOWNLOAD_MAX_BYTES, artifactEndpoint } from '../lib/appHe
 import { ArtifactPreviewPanel } from './ArtifactPreview'
 import { DatasetAnnotations, DatasetDescriptionContext } from './DatasetAnnotations'
 import { Download } from './Icons'
+import { ViewportPopover } from './ViewportPopover'
 import { DataFrameAssetPanel } from '../assets/panels/DataFrameAssetPanel'
 import { prepareArtifactDataFrame } from '../lib/api'
 
@@ -77,15 +80,10 @@ export function ArtifactCard({ artifact, typeCatalog }: { artifact: ArtifactReco
               <Download width={16} height={16} />
             </a>
           ) : (
-            <details className="artifact-download-menu">
-              <summary className="secondary link-button artifact-download-button" aria-label="Download options" title="Download options">
-                <Download width={16} height={16} />
-              </summary>
-              <div className="artifact-download-popover">
-                {downloadOptions.map((option) => <a key={option.label} href={option.href}>{option.label}</a>)}
-                {!canDownloadCsv ? <p>{csvDisabledReason}</p> : null}
-              </div>
-            </details>
+            <ArtifactDownloadMenu>
+              {downloadOptions.map((option) => <a key={option.label} href={option.href}>{option.label}</a>)}
+              {!canDownloadCsv ? <p>{csvDisabledReason}</p> : null}
+            </ArtifactDownloadMenu>
           )}
         </div>
       </div>
@@ -114,5 +112,19 @@ export function ArtifactCard({ artifact, typeCatalog }: { artifact: ArtifactReco
         <span>Size: {formatBytes(artifact.size_bytes)}</span>
       </div>
     </article>
+  )
+}
+
+function ArtifactDownloadMenu({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" className="secondary link-button artifact-download-button" aria-label="Download options" aria-expanded={open} title="Download options" onClick={() => setOpen((current) => !current)}>
+        <Download width={16} height={16} />
+      </button>
+      <ViewportPopover open={open} onDismiss={() => setOpen(false)} className="artifact-download-popover">
+        {children}
+      </ViewportPopover>
+    </>
   )
 }

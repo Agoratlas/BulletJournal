@@ -546,4 +546,8 @@ MIGRATIONS: list[tuple[str, str | MigrationCallable]] = [
         WHERE status = 'succeeded';
         """,
     ),
+    (
+        '016_constant_upload_metadata',
+        'ALTER TABLE artifact_versions ADD COLUMN upload_metadata_json TEXT NULL;',
+    ),
 ]

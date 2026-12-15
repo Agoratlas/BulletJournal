@@ -11,8 +11,8 @@ import { EditNoteDialog } from './components/EditNoteDialog'
 import { useDocumentMetadata } from './lib/documentMetadata'
 import { FAVORITES_DASHBOARD_ID } from './lib/api'
 import type { ArtifactRecord, DashboardRecord, GraphPatchOperation, LayoutRecord, NodeRecord, ProjectSnapshot, SessionRecord, TemplateRecord } from './lib/types'
-import type { AppNotice, ClipboardGraph, ClipboardNodeRecord, ConstantValueType, DataFrameUploadFormat, GraphHistoryEntry, GraphMutationPlan, NodeActionItem, OptimisticGraphState, PaletteEntry, PalettePreviewBlock, PortActionMenuState } from './appTypes'
-import { applyGraphPatchResponse, applyOptimisticDashboardSources, applyOptimisticGraphOperations, areaAddOperationForNode, artifactTargetForPort, blockCreateMode, clampContextMenuPosition, cloneSnapshot, constantAddOperationForNode, copiedTitle, createClientNotice, dashboardAddOperationForNode, edgeIdForPorts, edgeIdsForPort, editorSessionDetails, expandMutationPlan, formatMarkdownCode, formatRunBlockedMessage, formatRunFailureMessage, freezeBlockMessage, frozenBlockBlockersForDelete, frozenBlockBlockersForRemovedEdges, frozenBlockBlockersForStaleRoots, isEditableTarget, isEditorOpenConflict, isFreezeConflict, isManagedRunFailure, normalizeNodeId, notebookAddOperationForNode, organizerAddOperationForNode, pipelineTemplateNodeRecords, pipelineTemplateNodeTitle, pipelineTopLeftForCenter, SNAPSHOT_REFRESH_EVENTS, SNAPSHOT_REFRESH_THROTTLE_MS, snapToGrid, topologicallyOrderNodeIds, uniqueCopiedNodeId, upstreamNodeIds } from './lib/appHelpers'
+import type { AppNotice, ClipboardGraph, ClipboardNodeRecord, ConstantEditorPayload, ConstantValueType, GraphHistoryEntry, GraphMutationPlan, NodeActionItem, OptimisticGraphState, PaletteEntry, PortActionMenuState } from './appTypes'
+import { applyGraphPatchResponse, applyOptimisticDashboardSources, applyOptimisticGraphOperations, areaAddOperationForNode, artifactTargetForPort, blockCreateMode, clampContextMenuPosition, cloneSnapshot, constantAddOperationForNode, copiedTitle, createClientNotice, creationBlockSize, creationTopLeft, dashboardAddOperationForNode, edgeIdForPorts, edgeIdsForPort, editorSessionDetails, expandMutationPlan, formatMarkdownCode, formatRunBlockedMessage, formatRunFailureMessage, freezeBlockMessage, frozenBlockBlockersForDelete, frozenBlockBlockersForRemovedEdges, frozenBlockBlockersForStaleRoots, isEditableTarget, isEditorOpenConflict, isFreezeConflict, isManagedRunFailure, normalizeNodeId, notebookAddOperationForNode, organizerAddOperationForNode, palettePreview, pipelineTemplateNodeRecords, SNAPSHOT_REFRESH_EVENTS, SNAPSHOT_REFRESH_THROTTLE_MS, snapToGrid, topologicallyOrderNodeIds, uniqueCopiedNodeId, upstreamNodeIds } from './lib/appHelpers'
 import { ArtifactCard } from './components/ArtifactCard'
 import { ArtifactCounts } from './components/ArtifactCounts'
 import { BlockPalette } from './components/BlockPalette'
@@ -64,6 +64,7 @@ type PendingBlockCreation = {
   y: number
   presetConstantType?: ConstantValueType
   connectToInput?: { nodeId: string; portName: string } | null
+  createdConstantId?: string
 }
 
 type ConstantNodeEditState = {
@@ -166,14 +167,6 @@ type AreaNodeEditState = {
   filled: boolean
 }
 
-const NEW_NODE_WIDTH = 360
-const NEW_NODE_HEIGHT = 220
-const ORGANIZER_NODE_WIDTH = 160
-const ORGANIZER_NODE_HEIGHT = 140
-const AREA_NODE_WIDTH = 480
-const AREA_NODE_HEIGHT = 280
-const DASHBOARD_NODE_WIDTH = GRID_SIZE * 12
-const DASHBOARD_NODE_HEIGHT = GRID_SIZE * 7
 const PLACEMENT_PADDING = 40
 const PLACEMENT_SEARCH_STEP = GRID_SIZE * 2
 const MAX_PLACEMENT_RINGS = 24
@@ -391,6 +384,7 @@ function App() {
 
   const serverSnapshot = snapshotQuery.data ?? snapshot
   const liveSnapshot = optimisticGraph?.snapshot ?? serverSnapshot
+  const datasetConstantTypes = liveSnapshot?.type_catalog?.filter((entry) => entry.tabular && entry.id !== 'pandas.DataFrame').map((entry) => entry.id) ?? ['Dataset']
   const canvasSnapshot = useMemo(() => liveSnapshot ? snapshotWithNotebookDrafts(liveSnapshot, notebookDrafts) : null, [liveSnapshot, notebookDrafts])
 
   useEffect(() => {
@@ -1338,10 +1332,14 @@ function App() {
   }
 
   function supportedConstantDataType(value: string | null | undefined): ConstantValueType | null {
-    if (!value || !SUPPORTED_CONSTANT_DATA_TYPES.has(value as ConstantValueType)) {
+    if (!value || !(SUPPORTED_CONSTANT_DATA_TYPES.has(value) || datasetConstantTypes.includes(value))) {
       return null
     }
-    return value as ConstantValueType
+    return value
+  }
+
+  function constantUsesFileUpload(dataType: string | null | undefined) {
+    return dataType === 'file' || dataType === 'pandas.DataFrame' || datasetConstantTypes.includes(dataType ?? '')
   }
 
   function constantArtifactPreview(nodeId: string, artifactName = 'value') {
@@ -2078,211 +2076,75 @@ function App() {
     [existingNodeIds],
   )
 
-  function palettePreviewBlocks(
-    title: string,
-    kind: PaletteEntry['kind'],
-    template: TemplateRecord | null = null,
-  ): PalettePreviewBlock[] {
-    if (kind === 'note') {
-      return [{ key: `${kind}:${title}`, title, kind, x: 0, y: 0, width: NOTE_SIZE, height: NOTE_SIZE }]
-    }
-    if (kind === 'organizer') {
-      return [{
-        key: `${kind}:${title}`,
-        title,
-        kind: 'organizer',
-        x: 0,
-        y: 0,
-        width: 160,
-        height: 140,
-      }]
-    }
-    if (kind === 'area') {
-      return [{
-        key: `${kind}:${title}`,
-        title,
-        kind: 'area',
-        x: 0,
-        y: 0,
-        width: 320,
-        height: 220,
-      }]
-    }
-    if (kind === 'dashboard') {
-      return [{
-        key: `${kind}:${title}`,
-        title,
-        kind: 'dashboard',
-        x: 0,
-        y: 0,
-        width: DASHBOARD_NODE_WIDTH,
-        height: DASHBOARD_NODE_HEIGHT,
-      }]
-    }
-    if (!template || template.kind !== 'pipeline') {
-      return [{
-        key: `${kind}:${title}`,
-        title,
-        kind: kind === 'constant' ? 'constant' : 'notebook',
-        x: 0,
-        y: 0,
-        width: kind === 'constant' ? CONSTANT_NODE_WIDTH : NEW_NODE_WIDTH,
-        height: kind === 'constant' ? CONSTANT_NODE_HEIGHT : NEW_NODE_HEIGHT,
-      }]
-    }
-    const definitionNodes = template.definition?.nodes ?? []
-    const layout = template.definition?.layout ?? []
-    if (!definitionNodes.length || !layout.length) {
-      return [{
-        key: `${template.ref}:preview`,
-        title,
-        kind: 'notebook',
-        x: 0,
-        y: 0,
-        width: NEW_NODE_WIDTH,
-        height: NEW_NODE_HEIGHT,
-      }]
-    }
-    const layoutByNodeId = Object.fromEntries(layout.map((entry) => [entry.node_id, entry]))
-    const placedNodes = definitionNodes
-      .map((node) => {
-        const nodeLayout = layoutByNodeId[node.id]
-        if (!nodeLayout) {
-          return null
-        }
-        return {
-          key: `${template.ref}:${node.id}`,
-          title: pipelineTemplateNodeTitle(snapshot, node),
-          kind: node.kind,
-          x: nodeLayout.x,
-          y: nodeLayout.y,
-          width: node.kind === 'constant' ? CONSTANT_NODE_WIDTH : nodeLayout.w,
-          height: node.kind === 'constant' ? CONSTANT_NODE_HEIGHT : nodeLayout.h,
-        } satisfies PalettePreviewBlock
-      })
-      .filter((node): node is PalettePreviewBlock => node !== null)
-    if (!placedNodes.length) {
-      return [{
-        key: `${template.ref}:preview`,
-        title,
-        kind: 'notebook',
-        x: 0,
-        y: 0,
-        width: NEW_NODE_WIDTH,
-        height: NEW_NODE_HEIGHT,
-      }]
-    }
-    const minX = Math.min(...placedNodes.map((node) => node.x))
-    const minY = Math.min(...placedNodes.map((node) => node.y))
-    return placedNodes.map((node) => ({
-      ...node,
-      x: node.x - minX,
-      y: node.y - minY,
-    }))
-  }
-
-  function palettePreviewSize(blocks: PalettePreviewBlock[]): { width: number; height: number } {
-    if (!blocks.length) {
-      return { width: NEW_NODE_WIDTH, height: NEW_NODE_HEIGHT }
-    }
-    return {
-      width: Math.max(...blocks.map((block) => block.x + block.width)),
-      height: Math.max(...blocks.map((block) => block.y + block.height)),
-    }
-  }
-
   const paletteEntries = useMemo<PaletteEntry[]>(() => {
-    const builtins = [
+    const templates = liveSnapshot?.templates ?? []
+    const builtins: PaletteEntry[] = [
       {
         key: 'empty',
         title: 'New notebook',
         description: 'Draft a notebook by dragging artifacts into its inputs, then create it when ready.',
         kind: 'empty',
-        previewBlocks: palettePreviewBlocks('New notebook', 'empty'),
       },
       {
         key: 'constant',
         title: 'Constant',
         description: 'Create a single constant artifact, including files and JSON-backed values.',
         kind: 'constant',
-        previewBlocks: palettePreviewBlocks('Constant', 'constant'),
       },
       {
         key: 'organizer',
         title: 'Organizer',
         description: 'Add a slim passthrough patch panel for grouping and routing connections.',
         kind: 'organizer',
-        previewBlocks: palettePreviewBlocks('Organizer', 'organizer'),
       },
       {
         key: 'note',
         title: 'Note',
         description: 'Add a colored sticky note with Markdown text.',
         kind: 'note',
-        previewBlocks: palettePreviewBlocks('Note', 'note'),
       },
       {
         key: 'area',
         title: 'Area',
         description: 'Add a visual grouping rectangle behind functional blocks.',
         kind: 'area',
-        previewBlocks: palettePreviewBlocks('Area', 'area'),
       },
       {
         key: 'dashboard',
         title: 'Dashboard',
         description: 'Create a saved dashboard block that collects notebook assets.',
         kind: 'dashboard',
-        previewBlocks: palettePreviewBlocks('Dashboard', 'dashboard'),
       },
-    ] satisfies PaletteEntry[]
-    const builtinsWithPreview = builtins.map<PaletteEntry>((entry) => ({
-      ...entry,
-      previewSize: palettePreviewSize(entry.previewBlocks ?? []),
-    }))
-    const templateEntries = (liveSnapshot?.templates ?? [])
+    ]
+    const templateEntries = templates
       .filter(
         (template) => template.kind === 'notebook'
           && (showHiddenTemplates || !template.hidden),
       )
-      .map<PaletteEntry>((template) => {
-        const previewBlocks = palettePreviewBlocks(template.title, 'template')
-        return {
-          key: `template:${template.ref}`,
-          title: template.title,
-          documentation: template.documentation,
-          kind: 'template',
-          templateRef: template.ref,
-          templateName: template.name,
-          templateProvider: template.provider,
-          previewBlocks,
-          previewSize: palettePreviewSize(previewBlocks),
-        }
-      })
-    const pipelineEntries = (liveSnapshot?.templates ?? [])
+      .map<PaletteEntry>((template) => ({
+        key: `template:${template.ref}`,
+        title: template.title,
+        documentation: template.documentation,
+        kind: 'template',
+        templateRef: template.ref,
+        templateName: template.name,
+        templateProvider: template.provider,
+      }))
+    const pipelineEntries = templates
       .filter((template) => template.kind === 'pipeline')
-      .map<PaletteEntry>((template) => {
-        const previewBlocks = palettePreviewBlocks(template.title, 'pipeline', template)
-        return {
-          key: `pipeline:${template.ref}`,
-          title: template.title,
-          documentation: template.documentation,
-          kind: 'pipeline',
-          templateRef: template.ref,
-          templateName: template.name,
-          templateProvider: template.provider,
-          previewBlocks,
-          previewSize: palettePreviewSize(previewBlocks),
-        }
-      })
+      .map<PaletteEntry>((template) => ({
+        key: `pipeline:${template.ref}`,
+        title: template.title,
+        documentation: template.documentation,
+        kind: 'pipeline',
+        templateRef: template.ref,
+        templateName: template.name,
+        templateProvider: template.provider,
+      }))
     const needle = paletteSearch.trim().toLowerCase()
-    const allEntries = [...builtinsWithPreview, ...templateEntries, ...pipelineEntries]
-    if (!needle) {
-      return allEntries
-    }
-    return allEntries.filter((entry) => (
-      `${entry.title} ${entry.description ?? ''} ${entry.documentation ?? ''} ${entry.templateName ?? ''} ${entry.templateProvider ?? ''}`
-    ).toLowerCase().includes(needle))
+    return [...builtins, ...templateEntries, ...pipelineEntries]
+      .filter((entry) => `${entry.title} ${entry.description ?? ''} ${entry.documentation ?? ''} ${entry.templateName ?? ''} ${entry.templateProvider ?? ''}`.toLowerCase().includes(needle))
+      .map((entry) => ({ ...entry, ...palettePreview(entry, templates) }))
   }, [liveSnapshot, paletteSearch, showHiddenTemplates])
 
   const groupTemplatesByProvider = useMemo(() => {
@@ -2392,8 +2254,8 @@ function App() {
             node_id: operation.node_id,
             x: layout.x,
             y: layout.y,
-            w: layout.w,
-            h: layout.h,
+            ...(operation.w === undefined ? {} : { w: layout.w }),
+            ...(operation.h === undefined ? {} : { h: layout.h }),
           })
           break
         }
@@ -2612,8 +2474,7 @@ function App() {
         const artifact = artifactFor(liveSnapshot, nodeId, artifactName)
         const canCopyConstantValue = node.kind === 'constant'
           && artifact?.state === 'ready'
-          && node.ui?.data_type !== 'file'
-          && node.ui?.data_type !== 'pandas.DataFrame'
+          && !constantUsesFileUpload(node.ui?.data_type)
         return {
           node,
           layout,
@@ -3016,10 +2877,10 @@ function App() {
   ) {
     const baseX = 120 + ((liveSnapshot?.graph.nodes.length ?? 0) % 4) * 420
     const baseY = 120 + Math.floor((liveSnapshot?.graph.nodes.length ?? 0) / 4) * 280
-    const width = payload.type === 'constant' ? CONSTANT_NODE_WIDTH : payload.type === 'organizer' ? ORGANIZER_NODE_WIDTH : payload.type === 'area' ? AREA_NODE_WIDTH : payload.type === 'dashboard' ? DASHBOARD_NODE_WIDTH : NEW_NODE_WIDTH
-    const height = payload.type === 'constant' ? CONSTANT_NODE_HEIGHT : payload.type === 'organizer' ? ORGANIZER_NODE_HEIGHT : payload.type === 'area' ? AREA_NODE_HEIGHT : payload.type === 'dashboard' ? DASHBOARD_NODE_HEIGHT : NEW_NODE_HEIGHT
-    const x = snapToGrid((placement?.x ?? baseX) - width / 2)
-    const y = snapToGrid((placement?.y ?? baseY) - height / 2)
+    const notebook = liveSnapshot?.templates.find((template) => template.ref === payload.templateRef)
+    const size = creationBlockSize(payload.type === 'template' ? 'notebook' : payload.type, notebook)
+    const { width, height } = size
+    const { x, y } = creationTopLeft(placement ?? { x: baseX, y: baseY }, size)
     if (payload.type === 'constant') {
       const redo = {
         operations: [
@@ -3078,8 +2939,8 @@ function App() {
             title: payload.title,
             x,
             y,
-            w: DASHBOARD_NODE_WIDTH,
-            h: DASHBOARD_NODE_HEIGHT,
+            w: width,
+            h: height,
           } satisfies GraphPatchOperation,
         ],
       }
@@ -3100,8 +2961,8 @@ function App() {
             source_text: payload.sourceText,
             x,
             y,
-            w: NEW_NODE_WIDTH,
-            h: NEW_NODE_HEIGHT,
+            w: width,
+            h: height,
           } satisfies GraphPatchOperation,
         ],
       }
@@ -3120,8 +2981,8 @@ function App() {
           template_ref: 'builtin/empty_notebook',
           x,
           y,
-          w: NEW_NODE_WIDTH,
-          h: NEW_NODE_HEIGHT,
+          w: width,
+          h: height,
         } satisfies GraphPatchOperation,
       ],
     }
@@ -3166,42 +3027,6 @@ function App() {
       return null
     }
     return liveSnapshot.templates.find((template) => template.kind === 'pipeline' && template.ref === entry.templateRef) ?? null
-  }
-
-  function pipelinePlacementSize(template: TemplateRecord): { width: number; height: number } {
-    const layout = template.definition?.layout ?? []
-    if (!layout.length) {
-      return {
-        width: template.definition?.nodes?.length ? template.definition.nodes.length * NEW_NODE_WIDTH : NEW_NODE_WIDTH,
-        height: NEW_NODE_HEIGHT,
-      }
-    }
-    const minX = Math.min(...layout.map((entry) => entry.x))
-    const minY = Math.min(...layout.map((entry) => entry.y))
-    const maxRight = Math.max(...layout.map((entry) => entry.x + entry.w))
-    const maxBottom = Math.max(...layout.map((entry) => entry.y + entry.h))
-    return {
-      width: Math.max(maxRight - minX, NEW_NODE_WIDTH),
-      height: Math.max(maxBottom - minY, NEW_NODE_HEIGHT),
-    }
-  }
-
-  function placementSizeForEntry(entry: PaletteEntry): { width: number; height: number } {
-    if (entry.kind === 'note') return { width: NOTE_SIZE, height: NOTE_SIZE }
-    if (entry.kind === 'constant') {
-      return { width: CONSTANT_NODE_WIDTH, height: CONSTANT_NODE_HEIGHT }
-    }
-    if (entry.kind === 'organizer') {
-      return { width: ORGANIZER_NODE_WIDTH, height: ORGANIZER_NODE_HEIGHT }
-    }
-    if (entry.kind === 'area') {
-      return { width: AREA_NODE_WIDTH, height: AREA_NODE_HEIGHT }
-    }
-    if (entry.kind === 'pipeline') {
-      const template = pipelineTemplateByEntry(entry)
-      return template ? pipelinePlacementSize(template) : { width: NEW_NODE_WIDTH, height: NEW_NODE_HEIGHT }
-    }
-    return { width: NEW_NODE_WIDTH, height: NEW_NODE_HEIGHT }
   }
 
   function placementRectFromCenter(center: { x: number; y: number }, size: { width: number; height: number }): PlacementRect {
@@ -3310,7 +3135,7 @@ function App() {
   }
 
   function suggestPalettePlacement(entry: PaletteEntry): { x: number; y: number } {
-    const size = placementSizeForEntry(entry)
+    const size = entry.previewSize ?? creationBlockSize('notebook')
     const anchor = preferredPlacementAnchor(size)
     if (!liveSnapshot) {
       return anchor
@@ -3338,16 +3163,14 @@ function App() {
     if (!liveSnapshot) {
       return
     }
-    const defaultPlacement = suggestPalettePlacement(entry)
-    const x = placement?.x ?? defaultPlacement.x
-    const y = placement?.y ?? defaultPlacement.y
+    const { x, y } = placement ?? suggestPalettePlacement(entry)
     if (entry.kind === 'pipeline') {
       const template = pipelineTemplateByEntry(entry)
       if (!template || !entry.templateRef) {
         return
       }
       setPendingBlockCreation(null)
-      const pipelinePlacement = pipelineTopLeftForCenter(template, { x, y })
+      const pipelinePlacement = creationTopLeft({ x, y }, entry.previewSize ?? creationBlockSize('notebook'))
       const { templateNodeIds, requireSuffix, suggestedSuffix } = pipelineSuffixRequirements(template)
       if (!requireSuffix) {
         await handleCreatePipelineTemplate(entry.templateRef, pipelinePlacement, null)
@@ -3427,7 +3250,7 @@ function App() {
     if (entry.kind === 'empty') {
       const draft: NotebookDraft = {
         id: `notebook-draft:${crypto.randomUUID()}`, nodeId: payload.nodeId, title: payload.title,
-        x: snapToGrid(x - NEW_NODE_WIDTH / 2), y: snapToGrid(y - NEW_NODE_HEIGHT / 2), inputs: [],
+        ...creationTopLeft({ x, y }, creationBlockSize('empty')), inputs: [],
       }
       setNotebookDrafts((current) => [...current, draft])
       selectSingleNode(draft.id, { openInspector: false })
@@ -3535,15 +3358,18 @@ function App() {
 
   async function saveConstantBlockValue(
     nodeId: string,
-    payload: { dataType: ConstantValueType; jsonText: string; uploadFile: File | null; jsonUploadFile: File | null; dataframeFormat: DataFrameUploadFormat },
+    payload: ConstantEditorPayload,
     options: { clearBlankJsonValue?: boolean } = {},
   ) {
-    if (payload.dataType === 'file' || payload.dataType === 'pandas.DataFrame') {
+    if (constantUsesFileUpload(payload.dataType)) {
       if (payload.uploadFile) {
-        const result = await uploadConstantFile(nodeId, payload.uploadFile, payload.dataframeFormat)
+        const result = await uploadConstantFile(nodeId, payload.uploadFile, payload.dataframeFormat, payload.onUploadProgress)
+        dismissClientNotice(`constant-upload:${nodeId}`)
         await renameNodeForUploadedConstant(nodeId, payload.uploadFile, payload.dataType)
         if (result.warning) {
           reportClientWarning(`constant-upload:${nodeId}:warning`, 'constant_upload_warning', result.warning, { nodeId })
+        } else {
+          dismissClientNotice(`constant-upload:${nodeId}:warning`)
         }
       }
       return
@@ -3563,8 +3389,8 @@ function App() {
     )
   }
 
-  async function resolveConstantEditorValue(payload: { dataType: ConstantValueType; jsonText: string; uploadFile: File | null; jsonUploadFile: File | null; dataframeFormat: DataFrameUploadFormat }): Promise<{ value: unknown; value_json: string } | unknown | undefined> {
-    if (payload.dataType === 'file' || payload.dataType === 'pandas.DataFrame') {
+  async function resolveConstantEditorValue(payload: ConstantEditorPayload): Promise<{ value: unknown; value_json: string } | unknown | undefined> {
+    if (constantUsesFileUpload(payload.dataType)) {
       return undefined
     }
     const uploadedJsonText = await readOptionalJsonUpload(payload.jsonUploadFile)
@@ -3586,61 +3412,55 @@ function App() {
     await mutateGraph([...removeOperations, addOperation])
   }
 
-  async function handleCreateConstantBlock(payload: {
-    dataType: ConstantValueType
-    jsonText: string
-    uploadFile: File | null
-    jsonUploadFile: File | null
-    dataframeFormat: DataFrameUploadFormat
-  }) {
+  async function handleCreateConstantBlock(payload: ConstantEditorPayload) {
     if (!pendingBlockCreation || !projectId) {
       return
     }
-    const { x, y, presetConstantType, connectToInput } = pendingBlockCreation
-    setPendingBlockCreation(null)
-    const nodeId = connectToInput ? nextAvailableConstantNodeId(connectToInput.portName) : nextAvailableNodeId('constant')
-    const title = connectToInput
-      ? `Constant ${connectToInput.portName}`
-      : payload.uploadFile
-        ? uploadedConstantTitle(payload.uploadFile, payload.dataType)
-        : 'Constant'
-    const initialValue = await resolveConstantEditorValue(payload)
-    const layoutX = connectToInput ? x : snapToGrid(x - CONSTANT_NODE_WIDTH / 2)
-    const layoutY = connectToInput ? y : snapToGrid(y - CONSTANT_NODE_HEIGHT / 2)
-    const addOperation: GraphPatchOperation = {
-      type: 'add_constant_node',
-      node_id: nodeId,
-      title,
-      data_type: payload.dataType ?? presetConstantType ?? 'int',
-      ...(initialValue === undefined
-        ? {}
-        : isConstantValuePayload(initialValue)
-          ? initialValue
-          : { value: initialValue }),
-      x: layoutX,
-      y: layoutY,
-      w: CONSTANT_NODE_WIDTH,
-      h: CONSTANT_NODE_HEIGHT,
-    }
-    const connectOperation: GraphPatchOperation | null = connectToInput
-      ? { type: 'add_edge', source_node: nodeId, source_port: 'value', target_node: connectToInput.nodeId, target_port: connectToInput.portName }
-      : null
-    const success = await mutateGraph(connectOperation ? [addOperation, connectOperation] : [addOperation], {
-      onSuccess: () => selectCreatedNodes([nodeId]),
-    })
-    if (!success) {
-      return
-    }
-    if (payload.dataType === 'file' || payload.dataType === 'pandas.DataFrame') {
-      try {
-        await saveConstantBlockValue(nodeId, payload)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Constant upload failed.'
-        reportClientError(`constant-upload:${nodeId}`, 'constant_upload_failed', message, { nodeId })
-        throw error
+    const { x, y, connectToInput, createdConstantId } = pendingBlockCreation
+    const nodeId = createdConstantId ?? (connectToInput ? nextAvailableConstantNodeId(connectToInput.portName) : nextAvailableNodeId('constant'))
+    if (!createdConstantId) {
+      const title = connectToInput
+        ? `Constant ${connectToInput.portName}`
+        : payload.uploadFile
+          ? uploadedConstantTitle(payload.uploadFile, payload.dataType)
+          : 'Constant'
+      const initialValue = await resolveConstantEditorValue(payload)
+      const operations: GraphPatchOperation[] = [{
+        type: 'add_constant_node',
+        node_id: nodeId,
+        title,
+        data_type: payload.dataType,
+        ...(initialValue === undefined
+          ? {}
+          : isConstantValuePayload(initialValue)
+            ? initialValue
+            : { value: initialValue }),
+        ...(connectToInput ? { x, y } : creationTopLeft({ x, y }, creationBlockSize('constant'))),
+        w: CONSTANT_NODE_WIDTH,
+        h: CONSTANT_NODE_HEIGHT,
+      }]
+      if (connectToInput) {
+        operations.push({ type: 'add_edge', source_node: nodeId, source_port: 'value', target_node: connectToInput.nodeId, target_port: connectToInput.portName })
+      }
+      const success = await mutateGraph(operations, { onSuccess: () => selectCreatedNodes([nodeId]) })
+      if (!success) {
+        throw new Error('Could not create the Constant.')
+      }
+      if (payload.uploadFile) {
+        setPendingBlockCreation({ ...pendingBlockCreation, createdConstantId: nodeId })
       }
     }
-    await refreshSnapshot()
+    try {
+      if (payload.uploadFile) {
+        await saveConstantBlockValue(nodeId, payload)
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Constant upload failed.'
+      reportClientError(`constant-upload:${nodeId}`, 'constant_upload_failed', message, { nodeId })
+      throw error
+    } finally {
+      await refreshSnapshot().catch(() => undefined)
+    }
   }
 
   function uploadedConstantTitle(file: File, dataType: ConstantValueType): string {
@@ -3649,13 +3469,13 @@ function App() {
 
   async function renameNodeForUploadedConstant(nodeId: string, file: File, dataType: ConstantValueType) {
     const title = uploadedConstantTitle(file, dataType)
-    if (liveSnapshot?.graph.nodes.find((entry) => entry.id === nodeId)?.title === title) {
+    if (currentCommittedSnapshot()?.graph.nodes.find((entry) => entry.id === nodeId)?.title === title) {
       return
     }
     await mutateGraph([{ type: 'update_node_title', node_id: nodeId, title } satisfies GraphPatchOperation])
   }
 
-  function handlePaletteDragStart(entry: PaletteEntry, position?: { x: number; y: number }) {
+  function handlePaletteDragStart(entry: PaletteEntry) {
     setDraggedPaletteEntry(entry)
   }
 
@@ -4378,7 +4198,7 @@ function App() {
       ? { type: 'update_note_node', node_id: noteEditor.node.id, ...content }
       : {
         type: 'add_note_node', node_id: nextAvailableNodeId('note'), title: 'Note', ...content,
-        x: snapToGrid(noteEditor.x - NOTE_SIZE / 2), y: snapToGrid(noteEditor.y - NOTE_SIZE / 2),
+        ...creationTopLeft(noteEditor, creationBlockSize('note')),
         w: NOTE_SIZE, h: NOTE_SIZE,
       }
     await mutateGraph([operation], {
@@ -4867,7 +4687,6 @@ function App() {
                 onInspectEntry={(entry) => setPaletteInfoEntry(entry)}
                 onDragStart={handlePaletteDragStart}
                 onDragEnd={handlePaletteDragEnd}
-                previewScale={paletteViewport?.zoom ?? 1}
               />
               <label className="toggle-row toggle-switch-row">
                 <input
@@ -4896,17 +4715,17 @@ function App() {
               selectedEdgeIds={selectedEdgeIds}
               onConnect={handleConnect}
               onEdgesChange={handleEdgeChanges}
-                onSelectionChange={(nodeIds, edgeIds, options) => {
+                 onSelectionChange={(nodeIds, edgeIds, options) => {
                   const pending = pendingClickSelectionRef.current
                   if (pending) {
                     if (selectionMatches(nodeIds, pending.nodeIds) && selectionMatches(edgeIds, pending.edgeIds)) {
                       pendingClickSelectionRef.current = null
-                      applySelection(nodeIds, edgeIds, { openInspector: options?.additive ? false : undefined })
+                       applySelection(nodeIds, edgeIds, options)
                       return
                     }
                     return
                   }
-                  applySelection(nodeIds, edgeIds, { openInspector: options?.additive ? false : undefined })
+                   applySelection(nodeIds, edgeIds, options)
                 }}
                 onNodeSelect={handleNodeSelection}
                 onEdgeSelect={handleEdgeSelection}
@@ -4963,7 +4782,7 @@ function App() {
                 onNodesMove={handleNodesMove}
               onNodeResize={handleNodeResize}
               onNodesDelete={handleNodesDelete}
-              draggedBlock={draggedPaletteEntry ? { title: draggedPaletteEntry.title, kind: draggedPaletteEntry.kind } : null}
+              draggedBlock={draggedPaletteEntry}
                onBlockDrop={handleBlockDrop}
                 onViewportChange={handlePaletteViewportChange}
                 dashboardPseudoLinks={dashboardPseudoLinks}
@@ -5304,6 +5123,8 @@ function App() {
       {pendingBlockCreation && liveSnapshot && blockCreateMode(pendingBlockCreation.entry) === 'constant' ? (
         <EditConstantDialog
           initialDataType={pendingBlockCreation.presetConstantType ?? 'int'}
+          datasetTypes={datasetConstantTypes}
+          retryingUpload={Boolean(pendingBlockCreation.createdConstantId)}
           allowTypeChange={!pendingBlockCreation.connectToInput}
           onClose={() => setPendingBlockCreation(null)}
           onSave={handleCreateConstantBlock}
@@ -5314,6 +5135,7 @@ function App() {
         <EditConstantDialog
           mode="edit"
           initialDataType={constantNodeEdit.dataType}
+          datasetTypes={datasetConstantTypes}
           allowTypeChange={false}
           initialJsonValue={constantNodeEdit.initialJsonValue}
           initialJsonTooLarge={constantNodeEdit.initialJsonTooLarge}
@@ -5330,9 +5152,9 @@ function App() {
               const message = error instanceof Error ? error.message : 'Constant upload failed.'
               reportClientError(`constant-upload:${editing.nodeId}`, 'constant_upload_failed', message, { nodeId: editing.nodeId })
               throw error
+            } finally {
+              await refreshSnapshot().catch(() => undefined)
             }
-            await refreshSnapshot()
-            setConstantNodeEdit(null)
           }}
         />
       ) : null}

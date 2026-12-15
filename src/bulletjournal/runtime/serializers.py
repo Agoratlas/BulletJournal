@@ -48,19 +48,7 @@ def serialize_value(value: Any, data_type: str) -> dict[str, Any]:
         except Exception as exc:
             exc.add_note(f'Artifact export: declared {data_type}, concrete {type(value).__name__}.')
             raise
-        concrete_type = type(value).__name__
-        return {
-            'bytes': buffer.getvalue(),
-            'storage_kind': StorageKind.PARQUET.value,
-            'data_type': concrete_type,
-            'preview': {
-                **_dataframe_preview(value.df),
-                'data_type': concrete_type,
-                'tabular': True,
-                'description': value.describe(),
-            },
-            'extension': '.parquet',
-        }
+        return dataset_parquet_payload(value, buffer.getvalue())
     if data_type in {'int', 'float', 'bool', 'str', 'list', 'dict'}:
         payload = json.dumps(value, ensure_ascii=False).encode('utf-8')
         preview = {
@@ -123,6 +111,22 @@ def serialize_value(value: Any, data_type: str) -> dict[str, Any]:
             **_preview_text_metadata(repr(value)),
         },
         'extension': '.pkl.gz',
+    }
+
+
+def dataset_parquet_payload(value: Dataset, payload: bytes) -> dict[str, Any]:
+    concrete_type = type(value).__name__
+    return {
+        'bytes': payload,
+        'storage_kind': StorageKind.PARQUET.value,
+        'data_type': concrete_type,
+        'preview': {
+            **_dataframe_preview(value.df),
+            'data_type': concrete_type,
+            'tabular': True,
+            'description': value.describe(),
+        },
+        'extension': '.parquet',
     }
 
 

@@ -478,6 +478,8 @@ export type TemplateRecord = {
   documentation?: string
   source_text?: string
   source_hash?: string
+  input_count?: number
+  output_count?: number
   definition?: {
       title?: string
       documentation?: string
@@ -518,8 +520,8 @@ export type TemplateRecord = {
       node_id: string
       x: number
       y: number
-      w: number
-      h: number
+      w?: number
+      h?: number
     }>
   }
 }

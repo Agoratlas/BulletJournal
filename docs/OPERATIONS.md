@@ -117,4 +117,4 @@ and still accepts new submissions. This limit is per project server and excludes
 
 ## Notes
 
-- file uploads use raw request bytes plus `X-Filename` header in the current shell UI
+- Constant uploads send raw file bytes and a UTF-8 `filename` query parameter; the API also accepts the legacy `X-Filename` header. Dataset Constants require typed Parquet files.

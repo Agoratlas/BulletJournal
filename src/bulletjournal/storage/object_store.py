@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import io
 import mimetypes
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from bulletjournal.datasets import read_dataset
 from bulletjournal.domain.enums import StorageKind
 from bulletjournal.domain.hashing import sha256_bytes
 from bulletjournal.observability.timing import measure
-from bulletjournal.runtime.serializers import deserialize_value, serialize_file, serialize_value
+from bulletjournal.runtime.serializers import (
+    dataset_parquet_payload,
+    deserialize_value,
+    serialize_file,
+    serialize_value,
+    validate_runtime_value_type,
+)
 from bulletjournal.storage.atomic_write import atomic_copy_file, atomic_write_bytes
 from bulletjournal.storage.project_fs import ProjectPaths
 from bulletjournal.storage.project_lock import ProjectLock
@@ -32,10 +40,18 @@ class ObjectStore:
 
     def persist_value(self, value: Any, data_type: str) -> dict[str, Any]:
         with measure('disk'):
-            serialized = serialize_value(value, data_type)
-            artifact_hash = sha256_bytes(serialized['bytes'])
-            with self.lock.exclusive():
-                self._prepare_path(artifact_hash, serialized['bytes'])
+            return self._persist_serialized(serialize_value(value, data_type))
+
+    def persist_dataset_parquet(self, payload: bytes, data_type: str) -> dict[str, Any]:
+        value = read_dataset(io.BytesIO(payload))
+        validate_runtime_value_type(value, data_type, operation='upload')
+        with measure('disk'):
+            return self._persist_serialized(dataset_parquet_payload(value, payload))
+
+    def _persist_serialized(self, serialized: dict[str, Any]) -> dict[str, Any]:
+        artifact_hash = sha256_bytes(serialized['bytes'])
+        with self.lock.exclusive():
+            self._prepare_path(artifact_hash, serialized['bytes'])
         return {
             'artifact_hash': artifact_hash,
             'storage_kind': serialized['storage_kind'],

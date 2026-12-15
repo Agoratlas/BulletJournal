@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from bulletjournal.domain.models import TemplateRef
+from bulletjournal.domain.models import NotebookInterface, TemplateRef
 from bulletjournal.parser.docs_parser import extract_notebook_docs_from_source_text
 from bulletjournal.parser.interface_parser import parse_notebook_interface
 from bulletjournal.parser.source_hash import normalized_source_hash_text
@@ -22,7 +22,6 @@ from bulletjournal.templates.notebook_source import (
     inspect_marimo_app_definition,
     rewrite_marimo_app_title,
     rewrite_marimo_app_title_from_definition,
-    validate_rewritable_marimo_app_definition,
 )
 from bulletjournal.templates.provider import TemplateAsset
 from bulletjournal.templates.registry import discover_template_providers
@@ -64,6 +63,7 @@ class _NotebookTemplateMetadata:
     source_hash: str
     documentation: str | None
     app_definition: MarimoAppDefinition
+    interface: NotebookInterface
 
 
 class TemplateService:
@@ -75,9 +75,8 @@ class TemplateService:
         )
         self._assets_by_ref = self._discover_assets()
         self._asset_aliases = self._discover_aliases(self._assets_by_ref)
-        self._validate_notebook_assets()
-        self._validate_pipeline_assets()
         self._notebook_metadata = self._load_notebook_metadata()
+        self._validate_pipeline_assets()
         self._templates = self._build_template_list()
 
     def provider_mcp_instructions(self) -> list[str]:
@@ -135,7 +134,10 @@ class TemplateService:
                         'documentation',
                         'hidden',
                         'source_hash',
+                        'input_count',
+                        'output_count',
                     )
+                    if key in item
                 }
             )
         start = int(cursor) if cursor is not None else 0
@@ -169,7 +171,10 @@ class TemplateService:
                 'documentation',
                 'hidden',
                 'source_hash',
+                'input_count',
+                'output_count',
             )
+            if key in item
         }
         if include_source:
             result['source_text'] = item['source_text']
@@ -190,10 +195,14 @@ class TemplateService:
         return result
 
     def _build_template_list(self) -> list[dict[str, Any]]:
-        templates = [
-            *self._list_notebook_templates(),
-            *self._list_pipeline_templates(),
-        ]
+        pipelines = self._list_pipeline_templates()
+        referenced_notebooks = {
+            node['template_ref']
+            for pipeline in pipelines
+            for node in pipeline['definition']['nodes']
+            if node['kind'] == 'notebook'
+        }
+        templates = [*self._list_notebook_templates(referenced_notebooks), *pipelines]
         return sorted(templates, key=lambda item: (str(item['provider']), str(item['kind']), str(item['name'])))
 
     def resolve_template_source(self, ref: str, *, allow_inactive: bool = True) -> TemplateSource:
@@ -233,7 +242,7 @@ class TemplateService:
 
     def resolve_template_interface(self, ref: str) -> dict[str, Any]:
         asset = self._require_asset(ref, kind='notebook')
-        return parse_notebook_interface(asset, node_id=Path(asset.name).stem).to_dict()
+        return self._notebook_metadata[asset.ref].interface.to_dict()
 
     def pipeline_node_interfaces(self, definition: dict[str, Any]) -> dict[str, dict[str, Any]]:
         notebook_paths_by_ref = {asset.ref: asset for asset in self._assets_by_ref.values() if asset.kind == 'notebook'}
@@ -301,20 +310,6 @@ class TemplateService:
             node_id=node_id,
         )
 
-    def _validate_notebook_assets(self) -> None:
-        for asset in self._assets_by_ref.values():
-            if asset.kind != 'notebook':
-                continue
-            source_text = asset.read_text()
-            error = validate_rewritable_marimo_app_definition(source_text)
-            if error is not None:
-                raise ValueError(f'Invalid notebook template `{asset.ref}`: {error}')
-            interface = parse_notebook_interface(asset, node_id=Path(asset.name).stem)
-            for issue in interface.issues:
-                if issue.code != 'invalid_name' or not issue.message.startswith('Invalid artifact name `'):
-                    continue
-                raise ValueError(f'Invalid notebook template `{asset.ref}`: {issue.message}')
-
     def template_ref(self, ref: str) -> TemplateRef:
         asset = self._require_asset(ref, kind='notebook', allow_inactive=False)
         return TemplateRef(
@@ -325,16 +320,14 @@ class TemplateService:
             origin_revision=asset.origin_revision,
         )
 
-    def _list_notebook_templates(self) -> list[dict[str, Any]]:
+    def _list_notebook_templates(self, referenced_notebooks: set[str]) -> list[dict[str, Any]]:
         templates = []
         for asset in sorted(self._assets_by_ref.values(), key=lambda item: item.ref):
             if asset.kind != 'notebook':
                 continue
-            if asset.provider == BUILTIN_PROVIDER:
+            if asset.provider == BUILTIN_PROVIDER and asset.ref not in referenced_notebooks:
                 continue
             if self._external_provider_active and asset.provider == EXAMPLES_PROVIDER:
-                continue
-            if asset.ref == 'builtin/empty_notebook':
                 continue
             metadata = self._notebook_metadata[asset.ref]
             templates.append(
@@ -344,12 +337,14 @@ class TemplateService:
                     'name': asset.name,
                     'ref': asset.ref,
                     'origin_revision': asset.origin_revision,
-                    'hidden': asset.hidden,
+                    'hidden': asset.hidden or asset.provider == BUILTIN_PROVIDER,
                     'title': self._notebook_title(asset, metadata),
                     'documentation': metadata.documentation,
                     'source': asset.provider,
                     'source_text': metadata.source_text,
                     'source_hash': metadata.source_hash,
+                    'input_count': len(metadata.interface.inputs),
+                    'output_count': len(metadata.interface.outputs),
                 }
             )
         return templates
@@ -445,11 +440,16 @@ class TemplateService:
             definition, error = inspect_marimo_app_definition(source_text)
             if definition is None:
                 raise ValueError(f'Invalid notebook template `{asset.ref}`: {error}')
+            interface = parse_notebook_interface(asset, node_id=Path(asset.name).stem)
+            for issue in interface.issues:
+                if issue.code == 'invalid_name' and issue.message.startswith('Invalid artifact name `'):
+                    raise ValueError(f'Invalid notebook template `{asset.ref}`: {issue.message}')
             metadata_by_ref[asset.ref] = _NotebookTemplateMetadata(
                 source_text=source_text,
                 source_hash=normalized_source_hash_text(source_text),
                 documentation=self._notebook_documentation(asset, source_text),
                 app_definition=definition,
+                interface=interface,
             )
         return metadata_by_ref
 

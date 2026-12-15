@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { NotePen, Star } from '../../components/Icons'
+import { ViewportPopover } from '../../components/ViewportPopover'
 import { FAVORITES_DASHBOARD_ID, listNodeAssets, patchAssetAnnotation } from '../../lib/api'
 import type { AssetRecord } from '../../lib/types'
 
@@ -50,7 +51,7 @@ export function AssetFavoriteButton({ asset, sidebar = false }: { asset: AssetRe
   if (!annotation) return null
   const label = annotation.is_favorite ? 'Remove from favorites' : 'Mark as favorite'
   return (
-    <span className="asset-annotation-action">
+    <div className="asset-annotation-action">
       <button
         type="button"
         className={`${sidebar ? 'dashboard-sidebar-action dashboard-sidebar-favorite' : 'asset-panel-action-button asset-favorite-button'}${annotation.is_favorite ? ' is-favorite is-active' : ''}`}
@@ -60,8 +61,12 @@ export function AssetFavoriteButton({ asset, sidebar = false }: { asset: AssetRe
         disabled={mutation.isPending}
         onClick={() => mutation.mutate({ is_favorite: !annotation.is_favorite })}
       ><Star width={14} height={14} fill={annotation.is_favorite ? 'currentColor' : 'none'} /></button>
-      {mutation.error ? <span className="asset-panel-action-popover error" role="alert">{mutation.error.message}</span> : null}
-    </span>
+      {mutation.error ? (
+        <ViewportPopover open className="asset-panel-action-popover error">
+          <span role="alert">{mutation.error.message}</span>
+        </ViewportPopover>
+      ) : null}
+    </div>
   )
 }
 
@@ -95,7 +100,7 @@ export function AssetNoteButton({ asset, onOpen }: { asset: AssetRecord; onOpen:
 
   if (!annotation) return null
   return (
-    <div ref={containerRef} className="asset-panel-action-menu">
+    <div ref={containerRef} className="asset-annotation-action">
       <button
         type="button"
         data-asset-note-button
@@ -115,26 +120,31 @@ export function AssetNoteButton({ asset, onOpen }: { asset: AssetRecord; onOpen:
           }
         }}
       ><NotePen width={14} height={14} /></button>
-      {isOpen ? (
-        <form className="asset-panel-action-popover asset-note-popover" onSubmit={(event) => { event.preventDefault(); save() }}>
-          <label className="asset-note-field">
-            <span>Asset note</span>
-            <textarea ref={textareaRef} rows={6} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
-              if (event.key === 'Escape') { event.preventDefault(); setIsOpen(false) }
-            }} />
-          </label>
-          <div className="asset-note-actions">
-            <button type="button" className="secondary" onClick={() => setIsOpen(false)}>Cancel</button>
-            <button type="submit">Save</button>
+      <ViewportPopover open={isOpen || Boolean(mutation.error)} className={`asset-panel-action-popover${isOpen ? ' asset-note-popover' : ' error'}`}>
+        {isOpen ? (
+          <form onSubmit={(event) => { event.preventDefault(); save() }} onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              setIsOpen(false)
+              containerRef.current?.querySelector('button')?.focus({ preventScroll: true })
+            }
+          }}>
+            <label className="asset-note-field">
+              <span>Asset note</span>
+              <textarea ref={textareaRef} rows={6} value={draft} onChange={(event) => setDraft(event.target.value)} />
+            </label>
+            <div className="asset-note-actions">
+              <button type="button" className="secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+              <button type="submit">Save</button>
+            </div>
+          </form>
+        ) : mutation.error ? (
+          <div role="alert">
+            <p>{mutation.error.message}</p>
+            <button type="button" className="secondary" onClick={() => { mutation.reset(); setIsOpen(true); onOpen() }}>Edit note</button>
           </div>
-        </form>
-      ) : null}
-      {mutation.error ? (
-        <div className="asset-panel-action-popover error" role="alert">
-          <p>{mutation.error.message}</p>
-          <button type="button" className="secondary" onClick={() => { mutation.reset(); setIsOpen(true) }}>Edit note</button>
-        </div>
-      ) : null}
+        ) : null}
+      </ViewportPopover>
     </div>
   )
 }

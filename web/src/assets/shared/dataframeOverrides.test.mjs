@@ -6,16 +6,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createServer } from 'vite'
 
 let DataFrameAssetPanel
+let DataFrameCellText
 let ArtifactCard
 let PortLabel
 let layout
 let modifiers
 let transfer
+let viewportPopoverPlacement
 
 before(async () => {
   const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false } })
   try {
     ;({ DataFrameAssetPanel } = await server.ssrLoadModule('/src/assets/panels/DataFrameAssetPanel.tsx'))
+    ;({ DataFrameCellText } = await server.ssrLoadModule('/src/assets/shared/table.tsx'))
+    ;({ viewportPopoverPlacement } = await server.ssrLoadModule('/src/components/ViewportPopover.tsx'))
     ;({ ArtifactCard } = await server.ssrLoadModule('/src/components/ArtifactCard.tsx'))
     ;({ PortLabel } = await server.ssrLoadModule('/src/components/PortLabel.tsx'))
     layout = await server.ssrLoadModule('/src/assets/shared/layout.tsx')
@@ -102,6 +106,34 @@ test('DataFrame artifact previews expose the menu without a persistence callback
   const tree = capture(DataFrameAssetPanel, { ...preview.props, asset: { ...preview.props.asset, current_asset_version_id: null } })
   assert.ok(tree.props.settingsBody)
   assert.equal(tree.props.settingsActive, false)
+})
+
+test('DataFrame links preserve original Unicode text and require absolute HTTP(S) URLs', () => {
+  const accentedUrl = 'https://example.org/café'
+  for (const text of [accentedUrl, accentedUrl.normalize('NFD'), 'https://example.org', 'HTTP://example.org:80/path']) {
+    const cell = DataFrameCellText({ text })
+    assert.equal(cell.type, 'a')
+    assert.equal(cell.props.href, text)
+    assert.equal(cell.props.children, text)
+    assert.equal(cell.props.target, '_blank')
+  }
+  for (const text of ['//example.org/café', '/café', 'https:example.org', 'https:///example.org', 'https://', 'https://example.org:invalid', 'See https://example.org', 'https://example.org/a b', 'ftp://example.org', 'javascript:alert(1)']) {
+    assert.equal(DataFrameCellText({ text }), text)
+  }
+})
+
+test('asset popovers fit narrow viewports and give tall settings the larger vertical space', () => {
+  const viewport = { width: 300, height: 220 }
+  const panel = { width: 270, height: 45 }
+  assert.deepEqual(viewportPopoverPlacement({ top: 40, right: 60, bottom: 54 }, panel, viewport), {
+    left: 8, top: 62, bottom: null, maxHeight: 150,
+  })
+  assert.deepEqual(viewportPopoverPlacement({ top: 156, right: 310, bottom: 170 }, panel, viewport), {
+    left: 22, top: null, bottom: 72, maxHeight: 140,
+  })
+  assert.deepEqual(viewportPopoverPlacement({ top: 120, right: 280, bottom: 134 }, { ...panel, height: 360 }, viewport), {
+    left: 10, top: null, bottom: 108, maxHeight: 104,
+  })
 })
 
 test('typed dataset artifacts use the table viewer, concrete labels, scoped annotations, and tabular downloads', (t) => {

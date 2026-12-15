@@ -1,3 +1,4 @@
+import type { ConstantUploadProgress, DataFrameUploadFormat } from '../appTypes'
 import type {
   AssetPrepareResponse,
   AssetRecord,
@@ -287,24 +288,40 @@ export async function uploadFile(nodeId: string, file: File) {
   return response.json() as Promise<Record<string, unknown>>
 }
 
-function encodeDataFrameUploadFormat(format: 'parquet' | 'csv_comma' | 'csv_semicolon' | 'csv_tab' | 'xlsx'): 'parquet' | 'csv_comma' | 'csv_semicolon' | 'csv_tab' | 'xlsx' {
-  return format
-}
-
-export async function uploadConstantFile(nodeId: string, file: File, dataframeFormat: 'parquet' | 'csv_comma' | 'csv_semicolon' | 'csv_tab' | 'xlsx' = 'parquet') {
-  const response = await fetch(appUrl(`/api/v1/constants/${nodeId}/upload?dataframe_format=${encodeDataFrameUploadFormat(dataframeFormat)}`), {
-    method: 'POST',
-    headers: {
-      'X-Filename': file.name,
-      'Content-Type': file.type || 'application/octet-stream',
-    },
-    body: await file.arrayBuffer(),
+export function uploadConstantFile(
+  nodeId: string,
+  file: File,
+  dataframeFormat: DataFrameUploadFormat,
+  onProgress: (progress: ConstantUploadProgress) => void,
+): Promise<{ warning?: string }> {
+  const query = new URLSearchParams({ filename: file.name, dataframe_format: dataframeFormat })
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    const started = performance.now()
+    function reportProgress(loaded: number, complete = false) {
+      const elapsed = (performance.now() - started) / 1000
+      onProgress({ loaded, total: file.size, bytesPerSecond: elapsed > 0 ? loaded / elapsed : 0, complete })
+    }
+    xhr.upload.onprogress = (event) => reportProgress(event.loaded)
+    xhr.upload.onload = () => reportProgress(file.size, true)
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(errorMessageFromResponse(xhr.responseText, xhr.status)))
+        return
+      }
+      try {
+        resolve(JSON.parse(xhr.responseText))
+      } catch {
+        reject(new Error('Invalid response from the Constant upload.'))
+      }
+    }
+    xhr.onerror = () => reject(new Error('Network error during Constant upload.'))
+    xhr.onabort = () => reject(new Error('Constant upload was interrupted.'))
+    xhr.open('POST', appUrl(`/api/v1/constants/${encodeURIComponent(nodeId)}/upload?${query}`))
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
+    reportProgress(0)
+    xhr.send(file)
   })
-  if (!response.ok) {
-    const text = await response.text()
-    throw new Error(errorMessageFromResponse(text, response.status))
-  }
-  return response.json() as Promise<{ warning?: string } & Record<string, unknown>>
 }
 
 function errorMessageFromResponse(text: string, status: number): string {

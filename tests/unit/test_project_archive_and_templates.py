@@ -507,7 +507,7 @@ def test_template_service_marks_hidden_notebooks_but_keeps_pipelines_visible(mon
         encoding='utf-8',
     )
     (pipeline_root / 'hidden_pipeline.json').write_text(
-        '{"title": "Hidden Pipeline", "nodes": [{"id": "hidden_node", "kind": "notebook", "template_ref": "external/hidden_notebook"}], "edges": [], "layout": [{"node_id": "hidden_node", "x": 0, "y": 0, "w": 320, "h": 200}]}',
+        '{"title": "Hidden Pipeline", "nodes": [{"id": "hidden_node", "kind": "notebook", "template_ref": "external/hidden_notebook"}], "edges": [], "layout": [{"node_id": "hidden_node", "x": 0, "y": 0}]}',
         encoding='utf-8',
     )
 
@@ -534,6 +534,8 @@ def test_template_service_marks_hidden_notebooks_but_keeps_pipelines_visible(mon
     templates_by_ref = {template['ref']: template for template in templates}
 
     assert templates_by_ref['external/hidden_notebook']['hidden'] is True
+    assert templates_by_ref['external/hidden_notebook']['input_count'] == 0
+    assert templates_by_ref['external/hidden_notebook']['output_count'] == 0
     assert templates_by_ref['external/hidden_pipeline']['hidden'] is False
 
 
@@ -842,7 +844,7 @@ def test_template_service_rejects_invalid_provider_pipeline(monkeypatch: pytest.
                         {'id': 'source', 'title': 'Source', 'kind': 'constant', 'data_type': 'int'},
                     ],
                     'edges': [],
-                    'layout': [{'node_id': 'source', 'x': 0, 'y': 0, 'w': 100, 'h': 40}],
+                    'layout': [{'node_id': 'source', 'x': 0, 'y': 0}],
                 }
             )
             if name == 'broken_pipeline'
@@ -886,7 +888,7 @@ def test_template_service_rejects_pipeline_referencing_missing_notebook_template
                         }
                     ],
                     'edges': [],
-                    'layout': [{'node_id': 'book', 'x': 0, 'y': 0, 'w': 100, 'h': 40}],
+                    'layout': [{'node_id': 'book', 'x': 0, 'y': 0}],
                 }
             )
             if name == 'broken_pipeline'
@@ -938,8 +940,8 @@ def _():
             ],
             'edges': [],
             'layout': [
-                {'node_id': 'report', 'x': 0, 'y': 0, 'w': 100, 'h': 40},
-                {'node_id': 'dashboard', 'x': 100, 'y': 0, 'w': 100, 'h': 40},
+                {'node_id': 'report', 'x': 0, 'y': 0},
+                {'node_id': 'dashboard', 'x': 100, 'y': 0},
             ],
         }
     )
@@ -981,7 +983,7 @@ def test_create_app_fails_fast_for_invalid_provider_pipeline(monkeypatch: pytest
                         {'id': 'source', 'title': 'Source', 'kind': 'constant', 'data_type': 'int'},
                     ],
                     'edges': [],
-                    'layout': [{'node_id': 'source', 'x': 0, 'y': 0, 'w': 100, 'h': 40}],
+                    'layout': [{'node_id': 'source', 'x': 0, 'y': 0}],
                 }
             )
             if name == 'broken_pipeline'

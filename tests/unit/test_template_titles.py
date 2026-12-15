@@ -53,7 +53,7 @@ def _provider(
     definition = {
         'nodes': [node],
         'edges': [],
-        'layout': [{'node_id': node['id'], 'x': 0, 'y': 0, 'w': 320, 'h': 220}],
+        'layout': [{'node_id': node['id'], 'x': 0, 'y': 0}],
     }
     if pipeline_title is not None:
         definition['title'] = pipeline_title
@@ -137,8 +137,15 @@ def test_pipeline_rejects_title_field_even_when_empty_or_nonstring(monkeypatch, 
 
 def test_pipeline_instantiation_uses_catalog_title_not_node_id(monkeypatch, tmp_path):
     provider, _, definition = _provider(pipeline_title='LLM Summary', pipeline_asset_title='LLM Summary')
-    definition['nodes'].append({'id': 'group', 'kind': 'organizer', 'title': 'LLM Summary'})
-    definition['layout'].append({'node_id': 'group', 'x': 0, 'y': 240, 'w': 320, 'h': 220})
+    definition['nodes'].append(
+        {
+            'id': 'group',
+            'kind': 'organizer',
+            'title': 'LLM Summary',
+            'ui': {'organizer_ports': [{'key': key, 'name': key, 'data_type': 'str'} for key in ('a', 'b', 'c')]},
+        }
+    )
+    definition['layout'].append({'node_id': 'group', 'x': 0, 'y': 240})
     monkeypatch.setattr('bulletjournal.services.template_service.discover_template_providers', lambda: [provider])
     root = init_project_root(tmp_path / 'project').root
     with TestClient(create_app(project_path=root)) as client:
@@ -159,3 +166,5 @@ def test_pipeline_instantiation_uses_catalog_title_not_node_id(monkeypatch, tmp_
     assert next(item for item in snapshot['templates'] if item['ref'] == 'test/llm_summary')['title'] == node['title']
     assert next(node for node in snapshot['graph']['nodes'] if node['id'] == 'group_copy')['title'] == 'LLM Summary'
     assert next(item for item in snapshot['templates'] if item['ref'] == 'test/flow')['title'] == 'LLM Summary'
+    layout = {row['node_id']: row for row in snapshot['graph']['layout']}
+    assert (layout['group_copy']['w'], layout['group_copy']['h']) == (160, 120)

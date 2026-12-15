@@ -730,10 +730,10 @@ class GraphService:
             for item in layout_rows
             if isinstance(item, dict) and item.get('node_id') is not None
         }
-        min_x = min((int(item.get('x', 0)) for item in layout_rows if isinstance(item, dict)), default=0)
-        min_y = min((int(item.get('y', 0)) for item in layout_rows if isinstance(item, dict)), default=0)
-        offset_x = int(operation.get('x', 80)) - min_x
-        offset_y = int(operation.get('y', 80)) - min_y
+        min_x = min((item['x'] for item in layout_rows), default=0)
+        min_y = min((item['y'] for item in layout_rows), default=0)
+        anchor_x = _snap_to_grid(int(operation.get('x', 80)))
+        anchor_y = _snap_to_grid(int(operation.get('y', 80)))
         node_id_suffix = _normalize_node_id_suffix(operation.get('node_id_suffix'))
 
         notebook_creates: list[tuple[str, str]] = []
@@ -765,19 +765,23 @@ class GraphService:
                     'Use a suffix to instantiate it.'
                 )
             resolved_title = str(raw_node.get('title') or template_node_id)
+            position = {
+                'x': anchor_x + _snap_to_grid(layout['x'] - min_x),
+                'y': anchor_y + _snap_to_grid(layout['y'] - min_y),
+            }
             if kind == NodeKind.NOTEBOOK.value:
                 notebook_template = self.project_service.template_service.resolve_template_source(
                     str(raw_node.get('template_ref') or ''), allow_inactive=False
                 )
+                interface = interfaces_by_node[template_node_id]
                 add_operation = {
                     'node_id': resolved_node_id,
                     'title': notebook_template.title,
                     'template_ref': raw_node.get('template_ref'),
                     'ui': raw_node.get('ui'),
-                    'x': int(layout.get('x', 80)) + offset_x,
-                    'y': int(layout.get('y', 80)) + offset_y,
-                    'w': int(layout.get('w', 320)),
-                    'h': int(layout.get('h', 220)),
+                    **position,
+                    'w': 360,
+                    'h': 141 + 40 * max(len(interface['inputs']), len(interface['outputs'])),
                 }
                 node_id, source, _interface = self._add_notebook_node(graph, add_operation)
                 notebook_creates.append((node_id, source))
@@ -794,10 +798,9 @@ class GraphService:
                         'artifact_name': artifact_name,
                         'data_type': data_type,
                         'ui': raw_node.get('ui') if isinstance(raw_node.get('ui'), dict) else None,
-                        'x': int(layout.get('x', 80)) + offset_x,
-                        'y': int(layout.get('y', 80)) + offset_y,
-                        'w': int(layout.get('w', 180)),
-                        'h': int(layout.get('h', 120)),
+                        **position,
+                        'w': 100,
+                        'h': 40,
                     },
                 )
                 input_heads.append((node_id, artifact_name))
@@ -808,10 +811,9 @@ class GraphService:
                     'node_id': resolved_node_id,
                     'title': resolved_title,
                     'ui': raw_node.get('ui') if isinstance(raw_node.get('ui'), dict) else None,
-                    'x': int(layout.get('x', 80)) + offset_x,
-                    'y': int(layout.get('y', 80)) + offset_y,
-                    'w': int(layout.get('w', 160)),
-                    'h': int(layout.get('h', 120)),
+                    **position,
+                    'w': 160,
+                    'h': 40 * max(1, len(interfaces_by_node[template_node_id]['outputs'])),
                 }
                 self._add_organizer_node(graph, add_operation)
             elif kind == NodeKind.AREA.value:
@@ -819,10 +821,9 @@ class GraphService:
                     'node_id': resolved_node_id,
                     'title': resolved_title,
                     'ui': raw_node.get('ui') if isinstance(raw_node.get('ui'), dict) else None,
-                    'x': int(layout.get('x', 80)) + offset_x,
-                    'y': int(layout.get('y', 80)) + offset_y,
-                    'w': int(layout.get('w', 480)),
-                    'h': int(layout.get('h', 280)),
+                    **position,
+                    'w': layout['w'],
+                    'h': layout['h'],
                 }
                 self._add_area_node(graph, add_operation)
             elif kind == NodeKind.NOTE.value:
@@ -830,23 +831,22 @@ class GraphService:
                 self._add_note_node(
                     graph,
                     {
-                        **layout,
+                        **position,
                         'node_id': resolved_node_id,
                         'title': resolved_title,
                         'text': ui.get('text', ''),
                         'color': ui.get('color', 'yellow'),
-                        'x': int(layout.get('x', 80)) + offset_x,
-                        'y': int(layout.get('y', 80)) + offset_y,
+                        'w': layout['w'],
+                        'h': layout['h'],
                     },
                 )
             elif kind == NodeKind.DASHBOARD.value:
                 add_operation = {
                     'node_id': resolved_node_id,
                     'title': resolved_title,
-                    'x': int(layout.get('x', 80)) + offset_x,
-                    'y': int(layout.get('y', 80)) + offset_y,
-                    'w': int(layout.get('w', 240)),
-                    'h': int(layout.get('h', 140)),
+                    **position,
+                    'w': 240,
+                    'h': 140,
                 }
                 self._add_dashboard_node(graph, add_operation)
                 dashboard_payload = raw_node.get('dashboard')
@@ -1062,20 +1062,18 @@ class GraphService:
         node_id = str(operation['node_id'])
         for index, entry in enumerate(graph.layout):
             if entry.node_id == node_id:
-                width = entry.w if operation.get('w') is None else int(operation['w'])
-                height = entry.h if operation.get('h') is None else int(operation['h'])
-                self._validate_layout_grid_alignment(
-                    x=int(operation.get('x', entry.x)),
-                    y=int(operation.get('y', entry.y)),
-                    w=width,
-                    h=height,
-                )
+                x = int(operation.get('x', entry.x))
+                y = int(operation.get('y', entry.y))
+                size_updates = {
+                    field: int(operation[field]) for field in ('w', 'h') if operation.get(field) is not None
+                }
+                self._validate_layout_grid_alignment(x=x, y=y, **size_updates)
                 graph.layout[index] = LayoutEntry(
                     node_id=node_id,
-                    x=int(operation.get('x', entry.x)),
-                    y=int(operation.get('y', entry.y)),
-                    w=width,
-                    h=height,
+                    x=x,
+                    y=y,
+                    w=size_updates.get('w', entry.w),
+                    h=size_updates.get('h', entry.h),
                 )
                 return
         graph.layout.append(self._layout_entry(node_id, operation))
@@ -1579,13 +1577,16 @@ class GraphService:
         )
 
     @staticmethod
-    def _validate_layout_grid_alignment(*, x: int, y: int, w: int, h: int) -> None:
-        values = {'x': x, 'y': y, 'w': w, 'h': h}
+    def _validate_layout_grid_alignment(**values: int) -> None:
         unaligned = [name for name, value in values.items() if value % GRID_SIZE]
         if unaligned:
             raise GraphValidationError(
                 f'Layout {", ".join(unaligned)} values must be aligned to the {GRID_SIZE}px grid.'
             )
+
+
+def _snap_to_grid(value: int) -> int:
+    return (value + GRID_SIZE // 2) // GRID_SIZE * GRID_SIZE
 
 
 def _port_data_type(ports: list[dict[str, Any]], name: str) -> str | None:

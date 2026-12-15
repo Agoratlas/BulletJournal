@@ -270,9 +270,7 @@ Each node must have a matching layout entry:
 {
   "node_id": "fanout",
   "x": 420,
-  "y": 160,
-  "w": 160,
-  "h": 120
+  "y": 160
 }
 ```
 
@@ -280,9 +278,9 @@ Layout rules:
 
 - every node needs a matching `layout` row
 - `node_id` must reference a node defined in `nodes`
-- `x`, `y`, `w`, and `h` should be integers
-
-For `area` and `note` nodes, `w` and `h` define the visible rectangle size.
+- `x` and `y` must be integers; the editor snaps relative positions to its 20 px grid
+- `area` and `note` rows must also define positive integer `w` and `h` for their rectangle size
+- for `notebook`, `organizer`, `constant`, and `dashboard`, omit `w` and `h`; the editor sets their size
 
 ### Edges
 
@@ -349,8 +347,8 @@ Edge validation uses the effective interface for each node kind:
   ],
   "layout": [
     { "node_id": "review_area", "x": 80, "y": 80, "w": 640, "h": 320 },
-    { "node_id": "source", "x": 140, "y": 180, "w": 320, "h": 220 },
-    { "node_id": "fanout", "x": 500, "y": 190, "w": 160, "h": 120 }
+    { "node_id": "source", "x": 140, "y": 180 },
+    { "node_id": "fanout", "x": 500, "y": 180 }
   ]
 }
 ```

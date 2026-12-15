@@ -1,9 +1,9 @@
 import type { ChangeEvent, DragEvent, FormEvent, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import type { ConstantValueType, DataFrameUploadFormat } from '../appTypes'
+import type { ConstantEditorPayload, ConstantUploadProgress, ConstantValueType, DataFrameUploadFormat } from '../appTypes'
 import { AREA_COLOR_KEYS, AREA_TITLE_POSITIONS, type AreaColorKey, type AreaTitlePosition } from '../lib/area'
-import { formatType } from '../lib/helpers'
+import { formatBytes, formatDurationSeconds, formatType } from '../lib/helpers'
 import { parseStrictJson } from '../lib/strictJson'
 import { X } from './Icons'
 
@@ -788,27 +788,25 @@ export function EditAreaDialog({
 type EditConstantDialogProps = {
   mode?: 'create' | 'edit'
   initialDataType: ConstantValueType
+  datasetTypes: string[]
+  retryingUpload?: boolean
   allowTypeChange?: boolean
   initialJsonValue?: string
   initialJsonTooLarge?: boolean
   uploadDisabledMessage?: string | null
   onClose: () => void
-  onSave: (payload: {
-    dataType: ConstantValueType
-    jsonText: string
-    uploadFile: File | null
-    jsonUploadFile: File | null
-    dataframeFormat: DataFrameUploadFormat
-  }) => Promise<void>
+  onSave: (payload: ConstantEditorPayload) => Promise<void>
 }
 
-export function EditConstantDialog({ mode = 'create', initialDataType, allowTypeChange = true, initialJsonValue = '', initialJsonTooLarge = false, uploadDisabledMessage = null, onClose, onSave }: EditConstantDialogProps) {
+export function EditConstantDialog({ mode = 'create', initialDataType, datasetTypes, retryingUpload = false, allowTypeChange = true, initialJsonValue = '', initialJsonTooLarge = false, uploadDisabledMessage = null, onClose, onSave }: EditConstantDialogProps) {
   const [dataType, setDataType] = useState<ConstantValueType>(initialDataType)
   const [jsonText, setJsonText] = useState(initialJsonValue)
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [jsonUploadFile, setJsonUploadFile] = useState<File | null>(null)
   const [dataframeFormat, setDataframeFormat] = useState<DataFrameUploadFormat>('parquet')
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const [uploadProgress, setUploadProgress] = useState<ConstantUploadProgress | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -827,26 +825,37 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
       ? '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       : '.csv,text/csv'
 
-  const usesUpload = dataType === 'file' || dataType === 'pandas.DataFrame'
+  const isDataset = datasetTypes.includes(dataType)
+  const usesUpload = dataType === 'file' || dataType === 'pandas.DataFrame' || isDataset
+  const percent = uploadProgress?.complete ? 100 : uploadProgress?.total
+    ? Math.min(99, Math.floor(uploadProgress.loaded / uploadProgress.total * 100)) : 0
   const supportsJsonUpload = dataType === 'list' || dataType === 'dict'
   const usesSingleLineEditor = dataType === 'str' || dataType === 'int' || dataType === 'float' || dataType === 'bool'
   const jsonRows = dataType === 'list' || dataType === 'dict' ? 10 : 4
 
   async function submit() {
-    const validationMessage = await validateConstantInput({ dataType, jsonText, jsonUploadFile })
-    if (validationMessage) {
-      setValidationError(validationMessage)
+    if (submitting.current) {
       return
     }
+    submitting.current = true
     setBusy(true)
     try {
       setValidationError(null)
-      await onSave({ dataType, jsonText, uploadFile, jsonUploadFile, dataframeFormat })
+      if (!usesUpload) {
+        const validationMessage = await validateConstantInput({ dataType, jsonText, jsonUploadFile })
+        if (validationMessage) {
+          setValidationError(validationMessage)
+          return
+        }
+      }
+      await onSave({ dataType, jsonText, uploadFile, jsonUploadFile, dataframeFormat: isDataset ? 'parquet' : dataframeFormat, onUploadProgress: setUploadProgress })
       onClose()
     } catch (error) {
       setValidationError(error instanceof Error ? error.message : 'Invalid constant value.')
     } finally {
+      submitting.current = false
       setBusy(false)
+      setUploadProgress(null)
     }
   }
 
@@ -870,19 +879,21 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
   }
 
   return (
-    <Modal title={mode === 'edit' ? 'Edit Constant' : 'Create Constant'} onClose={onClose}>
+    <Modal title={mode === 'edit' ? 'Edit Constant' : 'Create Constant'} onClose={() => { if (!submitting.current) onClose() }} showCloseButton={!busy}>
       <form className="form-grid" onSubmit={handleSubmit}>
         <label>
           <span>Type</span>
           <select value={dataType} onChange={(event) => {
-            const nextDataType = event.target.value as ConstantValueType
+            const nextDataType = event.target.value
             setDataType(nextDataType)
+            setUploadFile(null)
             if (nextDataType !== 'list' && nextDataType !== 'dict') {
               setJsonUploadFile(null)
             }
             setValidationError(null)
-          }} disabled={!allowTypeChange}>
+          }} disabled={busy || !allowTypeChange || retryingUpload}>
             <option value="pandas.DataFrame">DataFrame</option>
+            {datasetTypes.map((type) => <option key={type} value={type}>{type}</option>)}
             <option value="file">file</option>
             <option value="int">int</option>
             <option value="float">float</option>
@@ -897,10 +908,14 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
           <label>
             <span>Upload file</span>
             <input
+              key={dataType}
               type="file"
-              accept={dataType === 'pandas.DataFrame' ? dataframeAccept : undefined}
-              disabled={Boolean(uploadDisabledMessage)}
-              onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
+              accept={isDataset ? '.parquet,application/vnd.apache.parquet' : dataType === 'pandas.DataFrame' ? dataframeAccept : undefined}
+              disabled={busy || Boolean(uploadDisabledMessage)}
+              onChange={(event) => {
+                setUploadFile(event.target.files?.[0] ?? null)
+                setValidationError(null)
+              }}
             />
             {uploadDisabledMessage ? (
               <span className="field-note">{uploadDisabledMessage}</span>
@@ -912,7 +927,7 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
             {dataType === 'pandas.DataFrame' ? (
               <>
                 <span>File type</span>
-                <select value={dataframeFormat} onChange={(event) => setDataframeFormat(event.target.value as DataFrameUploadFormat)}>
+                <select value={dataframeFormat} disabled={busy} onChange={(event) => setDataframeFormat(event.target.value as DataFrameUploadFormat)}>
                   <option value="parquet">Parquet</option>
                   <option value="csv_comma">CSV (comma)</option>
                   <option value="csv_semicolon">CSV (semicolon)</option>
@@ -921,6 +936,7 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
                 </select>
               </>
             ) : null}
+            {isDataset ? <span className="field-note">Choose a typed Dataset Parquet file.</span> : null}
           </label>
         ) : (
           <label>
@@ -928,6 +944,7 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
             {usesSingleLineEditor ? (
               <input
                 className="constant-json-input"
+                disabled={busy}
                 value={jsonText}
                 onChange={(event) => {
                   setJsonText(event.target.value)
@@ -941,6 +958,7 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
             ) : (
               <textarea
                 className="constant-json-editor"
+                disabled={busy}
                 rows={jsonRows}
                 value={jsonText}
                 onChange={(event) => {
@@ -964,7 +982,7 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
           <label>
             <div className="inline-file-upload-row">
               <span>or directly upload a JSON file:</span>
-              <input type="file" accept="application/json,.json" onChange={(event) => {
+              <input type="file" accept="application/json,.json" disabled={busy} onChange={(event) => {
                 setJsonUploadFile(event.target.files?.[0] ?? null)
                 if (validationError) {
                   setValidationError(null)
@@ -976,10 +994,19 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
         ) : null}
 
         {validationError ? <p className="field-note error">{validationError}</p> : null}
+        {retryingUpload && !busy ? <p className="field-note">The Constant was created. Retry the upload or close to keep the block.</p> : null}
+        {uploadProgress ? (
+          <div role="status" className="field-note">
+            <progress aria-label="Upload progress" max={100} value={percent} />
+            {' '}{percent}%{uploadProgress.complete ? ' · Processing…' : uploadProgress.bytesPerSecond > 0
+              ? ` · ${formatBytes(Math.round(uploadProgress.bytesPerSecond))}/s · ~${formatDurationSeconds((uploadProgress.total - uploadProgress.loaded) / uploadProgress.bytesPerSecond)} left`
+              : ''}
+          </div>
+        ) : null}
 
         <div className="dialog-actions">
-          <button type="button" className="secondary" onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={busy}>{busy ? (mode === 'edit' ? 'Saving...' : 'Creating...') : (mode === 'edit' ? 'Save changes' : 'Create constant')}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={onClose}>{retryingUpload ? 'Close' : 'Cancel'}</button>
+          <button type="submit" disabled={busy || (retryingUpload && !uploadFile)}>{busy ? (mode === 'edit' ? 'Saving...' : 'Creating...') : (mode === 'edit' ? 'Save changes' : retryingUpload ? 'Retry upload' : 'Create constant')}</button>
         </div>
       </form>
     </Modal>
@@ -987,9 +1014,6 @@ export function EditConstantDialog({ mode = 'create', initialDataType, allowType
 }
 
 async function validateConstantInput(payload: { dataType: ConstantValueType; jsonText: string; jsonUploadFile: File | null }): Promise<string | null> {
-  if (payload.dataType === 'file' || payload.dataType === 'pandas.DataFrame') {
-    return null
-  }
   if (payload.jsonUploadFile && payload.jsonText.trim()) {
     return 'Provide either a JSON file or a typed value, not both.'
   }
@@ -1061,9 +1085,7 @@ function placeholderForType(dataType: ConstantValueType): string {
       return '[1, 2, 3]'
     case 'dict':
       return '{"key": "value"}'
-    case 'file':
-      return ''
-    case 'pandas.DataFrame':
+    default:
       return ''
   }
 }

@@ -212,6 +212,27 @@ def validate_pipeline_template_definition(
             )
             continue
         layout_rows[layout_node_id] = raw_layout
+        if layout_node_id in node_rows:
+            kind = node_rows[layout_node_id]['kind']
+            size_fields = {'w', 'h'} if kind in {NodeKind.AREA.value, NodeKind.NOTE.value} else set()
+            unexpected_fields = raw_layout.keys() - ({'node_id', 'x', 'y'} | size_fields)
+            message = None
+            if unexpected_fields:
+                fields = ', '.join(f'`{field}`' for field in sorted(unexpected_fields))
+                message = f'Layout for {kind} node `{layout_node_id}` must not define {fields}.'
+            elif any(type(raw_layout.get(axis)) is not int for axis in ('x', 'y')):
+                message = f'Layout for `{layout_node_id}` must define integer `x` and `y` coordinates.'
+            elif any(type(raw_layout.get(size)) is not int or raw_layout[size] <= 0 for size in size_fields):
+                message = f'Layout for {kind} node `{layout_node_id}` must define positive integer `w` and `h`.'
+            if message is not None:
+                issues.append(
+                    build_issue(
+                        node_id=node_id,
+                        severity=ValidationSeverity.ERROR,
+                        code='invalid_pipeline_layout',
+                        message=message,
+                    ).to_dict()
+                )
 
     issues.extend(
         build_issue(

@@ -34,9 +34,21 @@ export type PortActionMenuState = {
   y: number
 }
 
-export type ConstantValueType = 'int' | 'float' | 'bool' | 'str' | 'list' | 'dict' | 'file' | 'pandas.DataFrame'
+// Includes Dataset types registered by the server's installed providers.
+export type ConstantValueType = string
 
 export type DataFrameUploadFormat = 'parquet' | 'csv_comma' | 'csv_semicolon' | 'csv_tab' | 'xlsx'
+
+export type ConstantUploadProgress = { loaded: number; total: number; bytesPerSecond: number; complete: boolean }
+
+export type ConstantEditorPayload = {
+  dataType: ConstantValueType
+  jsonText: string
+  uploadFile: File | null
+  jsonUploadFile: File | null
+  dataframeFormat: DataFrameUploadFormat
+  onUploadProgress: (progress: ConstantUploadProgress) => void
+}
 
 export type AppNotice = NoticeRecord & {
   origin: 'snapshot' | 'client'

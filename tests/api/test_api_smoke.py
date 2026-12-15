@@ -1525,7 +1525,7 @@ def test_graph_layout_batch_patch_persists_all_node_positions(tmp_path) -> None:
         json={
             'graph_version': graph_version,
             'operations': [
-                {'type': 'add_notebook_node', 'node_id': 'first', 'title': 'First', 'x': 100, 'y': 120},
+                {'type': 'add_notebook_node', 'node_id': 'first', 'title': 'First', 'x': 100, 'y': 120, 'h': 141},
                 {'type': 'add_notebook_node', 'node_id': 'second', 'title': 'Second', 'x': 300, 'y': 320},
             ],
         },
@@ -1548,6 +1548,7 @@ def test_graph_layout_batch_patch_persists_all_node_positions(tmp_path) -> None:
     layout_by_node_id = {entry['node_id']: entry for entry in restarted.get('/api/v1/graph').json()['layout']}
     assert layout_by_node_id['first']['x'] == 220
     assert layout_by_node_id['first']['y'] == 260
+    assert layout_by_node_id['first']['h'] == 141
     assert layout_by_node_id['second']['x'] == 420
     assert layout_by_node_id['second']['y'] == 460
 
@@ -1950,6 +1951,9 @@ def test_snapshot_includes_pipeline_templates(tmp_path) -> None:
     pipeline = next(item for item in templates if item['kind'] == 'pipeline')
     assert pipeline['ref'] == 'examples/example_movie_pipeline'
     assert pipeline['definition']['nodes']
+    notebook = next(item for item in templates if item['ref'] == 'examples/movie_dataset_download')
+    assert notebook['input_count'] == 1
+    assert notebook['output_count'] == 1
 
 
 def test_graph_patch_can_add_and_update_organizer_node(tmp_path) -> None:
@@ -2182,8 +2186,8 @@ def test_graph_patch_can_add_pipeline_template(tmp_path) -> None:
                 {
                     'type': 'add_pipeline_template',
                     'template_ref': 'builtin/example_movie_pipeline',
-                    'x': 200,
-                    'y': 240,
+                    'x': 209,
+                    'y': 230,
                 }
             ],
         },
@@ -2215,6 +2219,10 @@ def test_graph_patch_can_add_pipeline_template(tmp_path) -> None:
     assert layout_by_node['area']['y'] == 240
     assert layout_by_node['movie_dataset_url']['x'] == 280
     assert layout_by_node['analysis_dashboard']['y'] == 320
+    download = layout_by_node['movie_dataset_download']
+    dashboard = layout_by_node['analysis_dashboard']
+    assert (download['w'], download['h']) == (360, 181)
+    assert (dashboard['w'], dashboard['h']) == (240, 140)
 
 
 def test_graph_patch_requires_suffix_when_pipeline_template_collides(tmp_path) -> None:
@@ -2325,7 +2333,7 @@ def test_pipeline_constants_preserve_ids_and_require_suffix_on_collision(tmp_pat
                 }
             ],
             'edges': [],
-            'layout': [{'node_id': 'source', 'x': 80, 'y': 120, 'w': 100, 'h': 40}],
+            'layout': [{'node_id': 'source', 'x': 80, 'y': 120}],
         }
     )
 
@@ -2426,8 +2434,8 @@ def test_pipeline_template_constant_value_is_ready_immediately(tmp_path, monkeyp
                 }
             ],
             'layout': [
-                {'node_id': 'threshold_source', 'x': 80, 'y': 120, 'w': 100, 'h': 40},
-                {'node_id': 'consumer', 'x': 260, 'y': 120, 'w': 320, 'h': 200},
+                {'node_id': 'threshold_source', 'x': 91, 'y': -7},
+                {'node_id': 'consumer', 'x': 261, 'y': 2},
             ],
         }
     )
@@ -2465,6 +2473,10 @@ def test_pipeline_template_constant_value_is_ready_immediately(tmp_path, monkeyp
     opened = client.get('/api/v1/project/snapshot')
     graph_version = opened.json()['graph']['meta']['graph_version']
 
+    template = next(item for item in opened.json()['templates'] if item['ref'] == 'builtin/test_starter_notebook')
+    assert template['hidden'] is True
+    assert (template['input_count'], template['output_count']) == (1, 1)
+
     created = client.patch(
         '/api/v1/graph',
         json={
@@ -2475,6 +2487,11 @@ def test_pipeline_template_constant_value_is_ready_immediately(tmp_path, monkeyp
     assert created.status_code == 200
 
     artifact = client.get('/api/v1/artifacts/threshold_source/sample_count')
+    layout = {row['node_id']: row for row in created.json()['graph']['layout']}
+    assert (layout['threshold_source']['x'], layout['threshold_source']['y']) == (80, 80)
+    assert (layout['threshold_source']['w'], layout['threshold_source']['h']) == (100, 40)
+    assert (layout['consumer']['x'], layout['consumer']['y']) == (260, 80)
+    assert (layout['consumer']['w'], layout['consumer']['h']) == (360, 181)
     assert artifact.status_code == 200
     assert artifact.json()['state'] == 'ready'
     assert artifact.json()['preview']['repr'] == '7'

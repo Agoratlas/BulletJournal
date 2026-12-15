@@ -146,7 +146,7 @@ export function DashboardSidebar({
               >
                 <div className="dashboard-sidebar-handle" aria-hidden="true" title="Drag to reorder"><DragHandleIcon /></div>
                 <span className={`dashboard-sidebar-state-bubble is-${assetState}`} aria-hidden="true" />
-                <a className="dashboard-sidebar-link" href={panelHref(panel.panel_id)} onClick={(event) => onPanelNavigate?.(event, panel.panel_id)}><span className="dashboard-sidebar-link-label">{label}</span></a>
+                <a className="dashboard-sidebar-link" href={panelHref(panel.panel_id)} draggable={false} onClick={(event) => onPanelNavigate?.(event, panel.panel_id)}><span className="dashboard-sidebar-link-label">{label}</span></a>
                 <div className="dashboard-sidebar-actions">
                   {asset?.annotation ? <button
                     type="button"

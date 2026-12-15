@@ -518,7 +518,7 @@ export function PreparedTable({
               {table.columns.map((column) => (
                 <td key={column.id} style={cellHighlightStyle(table, index, column.id)}>
                   <div className={`asset-table-cell-text${maxTextLines > 1 ? ' is-multiline' : ''}`} style={maxTextLines > 1 ? { WebkitLineClamp: Math.min(10, Math.max(1, Math.floor(maxTextLines))) } : undefined}>
-                    {renderCellValue(row[column.id])}
+                    <DataFrameCellText text={formatCellValue(row[column.id])} />
                   </div>
                 </td>
               ))}
@@ -618,21 +618,11 @@ function resolveTableColumnWidths(
   return widths
 }
 
-function renderCellValue(value: unknown) {
-  const text = formatCellValue(value)
-  if (isHttpUrl(text)) {
+export function DataFrameCellText({ text }: { text: string }) {
+  if (/^https?:\/\/[^/]/i.test(text) && !/[\s\p{Cc}\\]/u.test(text) && URL.canParse(text)) {
     return <a className="asset-table-cell-link" href={text} target="_blank" rel="noreferrer">{text}</a>
   }
   return text
-}
-
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.href === value
-  } catch {
-    return false
-  }
 }
 
 function formatCellValue(value: unknown): string {

@@ -1817,8 +1817,8 @@ class StateDB:
                 'INSERT INTO artifact_versions '
                 '(node_id, artifact_name, role, artifact_hash, source_hash, upstream_code_hash, upstream_data_hash, '
                 'run_id, lineage_mode, created_at, warning_json, incarnation_id, publication_id, override_kind, '
-                'override_source_version_id) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)',
+                'override_source_version_id, upload_metadata_json) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)',
                 (
                     node_id,
                     artifact_name,
@@ -1834,6 +1834,7 @@ class StateDB:
                     incarnation_id,
                     override_kind,
                     int(previous['current_version_id']),
+                    previous['upload_metadata_json'],
                 ),
             )
             version_id = int(cursor.lastrowid)
@@ -1945,6 +1946,7 @@ class StateDB:
         warnings: list[dict[str, Any]],
         state: ArtifactState = ArtifactState.READY,
         publication_id: str | None = None,
+        upload_metadata: dict[str, Any] | None = None,
     ) -> int:
         now = utc_now_iso()
         with self._connection() as connection:
@@ -1952,8 +1954,8 @@ class StateDB:
             cursor = connection.execute(
                 'INSERT INTO artifact_versions '
                 '(node_id, artifact_name, role, artifact_hash, source_hash, upstream_code_hash, upstream_data_hash, '
-                'run_id, lineage_mode, created_at, warning_json, incarnation_id, publication_id) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'run_id, lineage_mode, created_at, warning_json, incarnation_id, publication_id, upload_metadata_json) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (
                     node_id,
                     artifact_name,
@@ -1968,6 +1970,7 @@ class StateDB:
                     json_dumps(warnings),
                     incarnation_id,
                     publication_id,
+                    json_dumps(upload_metadata) if upload_metadata is not None else None,
                 ),
             )
             last_row_id = cursor.lastrowid
@@ -1998,7 +2001,7 @@ class StateDB:
                 'SELECT ah.node_id, ah.artifact_name, ah.current_version_id, ah.state, '
                 'av.role, av.artifact_hash, av.source_hash, av.upstream_code_hash, av.upstream_data_hash, '
                 'av.run_id, av.lineage_mode, av.override_kind, av.override_source_version_id, av.created_at, '
-                'av.warning_json, ao.storage_kind, ao.data_type, '
+                'av.warning_json, av.upload_metadata_json, ao.storage_kind, ao.data_type, '
                 'ao.size_bytes, ao.extension, ao.mime_type, ao.preview_json '
                 'FROM artifact_heads ah '
                 'LEFT JOIN artifact_versions av ON av.version_id = ah.current_version_id '
@@ -2014,7 +2017,7 @@ class StateDB:
                 'SELECT ah.node_id, ah.artifact_name, ah.current_version_id, ah.state, '
                 'av.role, av.artifact_hash, av.source_hash, av.upstream_code_hash, av.upstream_data_hash, '
                 'av.run_id, av.lineage_mode, av.override_kind, av.override_source_version_id, av.created_at, '
-                'av.warning_json, ao.storage_kind, ao.data_type, '
+                'av.warning_json, av.upload_metadata_json, ao.storage_kind, ao.data_type, '
                 'ao.size_bytes, ao.extension, ao.mime_type, ao.preview_json '
                 'FROM artifact_heads ah '
                 'LEFT JOIN artifact_versions av ON av.version_id = ah.current_version_id '
@@ -2582,6 +2585,8 @@ class StateDB:
     def _row_to_artifact(row: sqlite3.Row) -> dict[str, Any]:
         from bulletjournal.domain.type_system import is_tabular
 
+        upload_metadata = json.loads(row['upload_metadata_json'] or '{}')
+        data_type = upload_metadata.get('data_type', row['data_type'])
         return {
             'node_id': row['node_id'],
             'artifact_name': row['artifact_name'],
@@ -2598,13 +2603,13 @@ class StateDB:
             'override_source_version_id': row['override_source_version_id'],
             'created_at': row['created_at'],
             'warnings': [] if row['warning_json'] is None else json.loads(str(row['warning_json'])),
-            'storage_kind': row['storage_kind'],
-            'data_type': row['data_type'],
-            'tabular': is_tabular(row['data_type']),
+            'storage_kind': upload_metadata.get('storage_kind', row['storage_kind']),
+            'data_type': data_type,
+            'tabular': is_tabular(data_type),
             'size_bytes': row['size_bytes'],
-            'extension': row['extension'],
-            'mime_type': row['mime_type'],
-            'preview': None if row['preview_json'] is None else json.loads(str(row['preview_json'])),
+            'extension': upload_metadata.get('extension', row['extension']),
+            'mime_type': upload_metadata.get('mime_type', row['mime_type']),
+            'preview': upload_metadata['preview'] if upload_metadata else json.loads(row['preview_json'] or 'null'),
         }
 
     @staticmethod

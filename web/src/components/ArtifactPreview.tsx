@@ -1,6 +1,7 @@
 import type { ArtifactPreview } from '../lib/types'
 import { formatBytes } from '../lib/helpers'
 import { DatasetColumnLabel } from './DatasetAnnotations'
+import { DataFrameCellText } from '../assets/shared/table'
 
 type ArtifactPreviewProps = {
   preview: ArtifactPreview | null
@@ -62,7 +63,7 @@ export function ArtifactPreviewPanel({ preview, imageSrc = null }: ArtifactPrevi
               {preview.sample.map((row, index) => (
                 <tr key={index}>
                   {preview.column_names.map((column) => (
-                    <td key={column}>{String(row[column] ?? '')}</td>
+                    <td key={column}><DataFrameCellText text={String(row[column] ?? '')} /></td>
                   ))}
                 </tr>
               ))}

@@ -911,8 +911,8 @@ def _():
             ],
             'edges': [],
             'layout': [
-                {'node_id': 'analysis', 'x': 80, 'y': 220, 'w': 320, 'h': 220},
-                {'node_id': 'dashboard_view', 'x': 80, 'y': 0, 'w': 360, 'h': 220},
+                {'node_id': 'analysis', 'x': 80, 'y': 220},
+                {'node_id': 'dashboard_view', 'x': 80, 'y': 0},
             ],
         }
     )
@@ -1026,9 +1026,9 @@ def _():
             ],
             'edges': [],
             'layout': [
-                {'node_id': 'alpha', 'x': 80, 'y': 220, 'w': 320, 'h': 220},
-                {'node_id': 'beta', 'x': 440, 'y': 220, 'w': 320, 'h': 220},
-                {'node_id': 'dashboard_view', 'x': 80, 'y': 0, 'w': 360, 'h': 220},
+                {'node_id': 'alpha', 'x': 80, 'y': 220},
+                {'node_id': 'beta', 'x': 440, 'y': 220},
+                {'node_id': 'dashboard_view', 'x': 80, 'y': 0},
             ],
         }
     )
@@ -1118,8 +1118,8 @@ def _():
             ],
             'edges': [],
             'layout': [
-                {'node_id': 'analysis', 'x': 80, 'y': 220, 'w': 320, 'h': 220},
-                {'node_id': 'dashboard_view', 'x': 80, 'y': 0, 'w': 360, 'h': 220},
+                {'node_id': 'analysis', 'x': 80, 'y': 220},
+                {'node_id': 'dashboard_view', 'x': 80, 'y': 0},
             ],
         }
     )

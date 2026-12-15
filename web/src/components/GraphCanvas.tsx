@@ -27,7 +27,10 @@ import ReactFlow, {
 } from 'reactflow'
 
 import { areaSettings } from '../lib/area'
+import { creationTopLeft, isEditableTarget } from '../lib/appHelpers'
 import { NOTE_COLORS, NOTE_SIZE, noteContent } from '../lib/note'
+import type { PaletteEntry } from '../appTypes'
+import { PaletteDragPreview } from './BlockPalette'
 import { NoteText } from './NoteText'
 import { CONSTANT_NODE_PORT_CENTER_OFFSET, CONSTANT_NODE_WIDTH, ORGANIZER_NODE_PORT_CENTER_OFFSET, PORT_ROW_HEIGHT, STANDARD_NODE_PORT_CENTER_OFFSET, artifactCounts, artifactFor, artifactIsEmpty, badgeForNode, formatDurationSeconds, inputBindingSource, inputState, inputsForNode, outputsForNode } from '../lib/helpers'
 import type { ArtifactState, NodeRecord, Port, ProjectSnapshot } from '../lib/types'
@@ -52,7 +55,7 @@ type GraphCanvasProps = {
   activeEditorNodeIds?: string[]
   onConnect: (connection: Connection) => void
   onEdgesChange: (changes: EdgeChange[]) => void
-  onSelectionChange: (nodeIds: string[], edgeIds: string[], options?: { additive?: boolean }) => void
+  onSelectionChange: (nodeIds: string[], edgeIds: string[], options?: { openInspector?: boolean }) => void
   onNodeSelect: (nodeId: string, options?: { additive?: boolean }) => void
   onEdgeSelect: (edgeId: string, options?: { additive?: boolean }) => void
   onNodeContextMenu: (nodeId: string, position: { x: number; y: number }) => void
@@ -73,7 +76,7 @@ type GraphCanvasProps = {
   onNodesMove: (nodes: Array<{ nodeId: string; x: number; y: number }>) => void
   onNodeResize: (nodeId: string, x: number, y: number, w: number, h: number) => void
   onNodesDelete: (nodes: Node[]) => void
-  draggedBlock: { title: string; kind: string } | null
+  draggedBlock: PaletteEntry | null
   onBlockDrop: (x: number, y: number) => void
   onViewportChange: (viewport: { center: { x: number; y: number }; zoom: number }) => void
   dashboardPseudoLinks?: Array<{ sourceNodeId: string; dashboardNodeId: string }>
@@ -151,16 +154,6 @@ type FlowConnectionState = {
   connectionHandleType: 'source' | 'target' | null
 }
 
-type FlowSelectionState = {
-  userSelectionRect: {
-    x: number
-    y: number
-    width: number
-    height: number
-  } | null
-  transform: [number, number, number]
-}
-
 function useConnectionIntent(): ConnectionIntent {
   const connectionNodeId = useStore((state: FlowConnectionState) => state.connectionNodeId)
   const connectionHandleId = useStore((state: FlowConnectionState) => state.connectionHandleId)
@@ -205,18 +198,6 @@ function clientPointFromConnectEvent(
   }
   const touch = event.touches[0] ?? event.changedTouches[0]
   return touch ? { x: touch.clientX, y: touch.clientY } : null
-}
-
-function toggleIds(baseIds: string[], toggledIds: string[]): string[] {
-  const next = new Set(baseIds)
-  for (const id of toggledIds) {
-    if (next.has(id)) {
-      next.delete(id)
-    } else {
-      next.add(id)
-    }
-  }
-  return Array.from(next)
 }
 
 function portLayoutMetrics(node: NodeRecord) {
@@ -825,7 +806,8 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
     const ownArtifact = outputPort ? artifactFor(snapshot, node.id, outputPort.name) : null
     const outputIsExplicitlyEmpty = artifactIsEmpty(ownArtifact)
     const outputArtifactState = ownArtifact?.state ?? 'pending'
-    const typeColor = resolveTypeColor(outputPort?.data_type ?? node.ui?.data_type ?? 'object', snapshot.type_catalog)
+    const dataType = outputPort?.data_type ?? node.ui?.data_type ?? 'object'
+    const typeColor = resolveTypeColor(dataType, snapshot.type_catalog)
     const handleColor = outputIsExplicitlyEmpty ? EMPTY_OR_DEFAULT_COLOR : STATE_COLORS[outputArtifactState]
     const isConnectionStart = connectionIntent?.nodeId === node.id
       && connectionIntent?.handleId === `out:${outputPort?.name ?? 'value'}`
@@ -835,7 +817,7 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
       ? isCompatibleWithIntent(snapshot, node, outputPort, 'output', connectionIntent)
       : true
     const preview = compactConstantPreview(node, snapshot)
-    const showsName = ['file', 'pandas.DataFrame'].includes(outputPort?.data_type ?? node.ui?.data_type ?? '')
+    const showsName = dataType === 'file' || dataType === 'pandas.DataFrame' || snapshot.type_catalog?.some((entry) => entry.id === dataType && entry.tabular)
 
     function handleOutputContextMenu(event: React.MouseEvent) {
       if (!outputPort) {
@@ -849,7 +831,7 @@ const BulletJournalNodeCard = memo(({ data, selected }: NodeProps<BulletJournalN
     return (
       <div
         className={`rf-node constant-node state-${node.state} ${node.ui?.frozen ? 'is-frozen' : ''} ${selected ? 'is-selected' : ''} ${hasBlockingValidationIssues ? 'has-validation-error' : ''} ${noticeClassName} ${hoveredNoticeClassName}`}
-        title={validationSummary || `${showsName ? node.title : preview.text} (${outputPort?.data_type ?? node.ui?.data_type ?? 'object'})`}
+        title={validationSummary || `${showsName ? node.title : preview.text} (${dataType})`}
         style={{ '--constant-type-color': typeColor } as CSSProperties}
         onDoubleClick={(event) => {
           event.stopPropagation()
@@ -1103,13 +1085,23 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
   const shellRef = useRef<HTMLDivElement | null>(null)
   const pendingLayoutRef = useRef<Record<string, { x: number; y: number; w?: number; h?: number }>>({})
   const draggedNodeIdsRef = useRef(new Set<string>())
-  const selectionStateRef = useRef<{ additive: boolean; baseNodeIds: string[]; baseEdgeIds: string[] } | null>(null)
   const suppressNativeSelectionRef = useRef(false)
+  const marqueeWithShiftRef = useRef(false)
   const initializedViewportProjectIdRef = useRef<string | null>(null)
   const connectionStartPointRef = useRef<{ x: number; y: number } | null>(null)
   const [pointerFlowPosition, setPointerFlowPosition] = useState<{ x: number; y: number } | null>(null)
-  const userSelectionRect = useStore((state: FlowSelectionState) => state.userSelectionRect)
-  const transform = useStore((state: FlowSelectionState) => state.transform)
+  const [palettePosition, setPalettePosition] = useState<{ x: number; y: number } | null>(null)
+  const transform = useStore((state) => state.transform)
+
+  function palettePointer(clientX: number, clientY: number) {
+    const rect = shellRef.current?.getBoundingClientRect()
+    const [x, y, zoom] = store.getState().transform
+    return { x: (clientX - (rect?.left ?? 0) - x) / zoom, y: (clientY - (rect?.top ?? 0) - y) / zoom }
+  }
+
+  useEffect(() => {
+    if (!draggedBlock) setPalettePosition(null)
+  }, [draggedBlock])
   const rawConnectionIntent = useConnectionIntent()
   const [connectionDragActive, setConnectionDragActive] = useState(false)
   const [pendingLayoutVersion, setPendingLayoutVersion] = useState(0)
@@ -1118,25 +1110,22 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
   const lastHandleSignatureRef = useRef<Record<string, string>>({})
   const lastFocusedNoticeTokenRef = useRef<number | null>(null)
   const lastFocusedOutputPortTokenRef = useRef<number | null>(null)
-  const [blockAnchor, setBlockAnchor] = useState(() => ({ hash: window.location.hash, token: 0 }))
-  const lastBlockAnchorRef = useRef<string | null>(null)
+  const [blockAnchor, setBlockAnchor] = useState(() => window.location.hash)
   const connectionIntent = connectionDragActive ? rawConnectionIntent : null
 
   useEffect(() => {
     function handleHashChange() {
-      setBlockAnchor((current) => ({ hash: window.location.hash, token: current.token + 1 }))
+      setBlockAnchor(window.location.hash)
     }
     window.addEventListener('hashchange', handleHashChange)
     return () => window.removeEventListener('hashchange', handleHashChange)
   }, [])
 
   useEffect(() => {
-    if (!blockAnchor.hash || !nodesInitialized) return
-    const requestKey = `${snapshot.project.project_id}:${blockAnchor.token}:${blockAnchor.hash}`
-    if (lastBlockAnchorRef.current === requestKey) return
+    if (!blockAnchor || !nodesInitialized) return
     let nodeId: string
     try {
-      nodeId = decodeURIComponent(blockAnchor.hash.slice(1))
+      nodeId = decodeURIComponent(blockAnchor.slice(1))
     } catch {
       return
     }
@@ -1147,14 +1136,17 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
     const width = flowNode?.width ?? nodeDimensions[nodeId]?.width ?? layout?.w ?? 360
     const height = flowNode?.height ?? nodeDimensions[nodeId]?.height ?? layout?.h ?? 220
     const frame = window.requestAnimationFrame(() => {
-      if (initializedViewportProjectIdRef.current !== snapshot.project.project_id) return
-      lastBlockAnchorRef.current = requestKey
+      const url = new URL(window.location.href)
+      if (initializedViewportProjectIdRef.current !== snapshot.project.project_id || url.hash !== blockAnchor) return
       onNodeSelect(nodeId)
       const rect = shellRef.current?.getBoundingClientRect()
       const zoom = rect
         ? Math.min(GRAPH_DEFAULT_ZOOM, rect.width * 0.8 / width, rect.height * 0.8 / height)
         : GRAPH_DEFAULT_ZOOM
       void setCenter((layout?.x ?? 80) + width / 2, (layout?.y ?? 80) + height / 2, { zoom: Math.max(GRAPH_MIN_ZOOM, zoom), duration: 220 })
+      url.hash = ''
+      window.history.replaceState(window.history.state, '', url)
+      setBlockAnchor('')
     })
     return () => window.cancelAnimationFrame(frame)
   }, [blockAnchor, getNode, nodeDimensions, nodesInitialized, onNodeSelect, setCenter, snapshot.graph.layout, snapshot.graph.nodes, snapshot.project.project_id])
@@ -1506,9 +1498,9 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
     onNodesMove(movedNodes)
   }
 
-  useEffect(() => {
-    const selectionState = selectionStateRef.current
-    if (!selectionState || !userSelectionRect) {
+  // React Flow clears the rectangle on mouseup, so apply each move before React can batch it away.
+  useEffect(() => store.subscribe(({ userSelectionRect, userSelectionActive, transform }, previous) => {
+    if (!userSelectionActive || !userSelectionRect || userSelectionRect === previous.userSelectionRect) {
       return
     }
 
@@ -1547,17 +1539,8 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
       })
       .map((edge) => edge.id)
 
-    if (selectionState.additive) {
-      onSelectionChange(
-        toggleIds(selectionState.baseNodeIds, rectSelectedNodeIds),
-        toggleIds(selectionState.baseEdgeIds, rectSelectedEdgeIds),
-        { additive: true },
-      )
-      return
-    }
-
-    onSelectionChange(rectSelectedNodeIds, rectSelectedEdgeIds)
-  }, [nodeDimensions, onSelectionChange, snapshot.graph.edges, snapshot.graph.layout, snapshot.graph.nodes, transform, userSelectionRect])
+    onSelectionChange(rectSelectedNodeIds, rectSelectedEdgeIds, marqueeWithShiftRef.current ? { openInspector: false } : undefined)
+  }), [nodeDimensions, onSelectionChange, snapshot, store])
 
   useEffect(() => {
     if (!shellRef.current) {
@@ -1619,6 +1602,19 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
     <div
       className="graph-canvas-shell"
       ref={shellRef}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || isEditableTarget(event.target) || event.shiftKey || event.altKey
+          || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'a') {
+          return
+        }
+        event.preventDefault()
+        window.getSelection()?.removeAllRanges()
+        onSelectionChange(nodes.map((node) => node.id), edges.map((edge) => edge.id), { openInspector: false })
+      }}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Element && event.currentTarget.contains(event.relatedTarget))) setPalettePosition(null)
+      }}
       onPointerMove={(event) => {
         if (!rawConnectionIntent) {
           return
@@ -1773,6 +1769,7 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
         }}
         onNodeDragStop={handleNodeDragStop}
         onPaneClick={(event) => {
+          shellRef.current?.focus({ preventScroll: true })
           if (event.shiftKey) {
             return
           }
@@ -1794,14 +1791,12 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
           onSelectionContextMenu({ x: event.clientX, y: event.clientY })
         }}
         onSelectionStart={(event) => {
-          selectionStateRef.current = {
-            additive: event.shiftKey,
-            baseNodeIds: selectedNodeIds,
-            baseEdgeIds: selectedEdgeIds,
-          }
+          // Shift+mousedown can extend an existing browser text selection.
+          if (event.shiftKey) event.preventDefault()
+          window.getSelection()?.removeAllRanges()
+          marqueeWithShiftRef.current = event.shiftKey
         }}
         onSelectionEnd={() => {
-          selectionStateRef.current = null
           store.setState({ nodesSelectionActive: false })
           suppressNativeSelectionRef.current = true
           window.requestAnimationFrame(() => {
@@ -1809,21 +1804,10 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
           })
         }}
         onSelectionChange={({ nodes: selectedNodes, edges: selectedEdges }) => {
-          if (suppressNativeSelectionRef.current || (selectionStateRef.current && userSelectionRect)) {
+          if (suppressNativeSelectionRef.current || store.getState().userSelectionRect) {
             return
           }
-          const selectionState = selectionStateRef.current
-          const nextNodeIds = selectedNodes.map((node) => node.id)
-          const nextEdgeIds = selectedEdges.map((edge) => edge.id)
-          if (selectionState?.additive) {
-            onSelectionChange(
-              toggleIds(selectionState.baseNodeIds, nextNodeIds),
-              toggleIds(selectionState.baseEdgeIds, nextEdgeIds),
-              { additive: true },
-            )
-            return
-          }
-          onSelectionChange(nextNodeIds, nextEdgeIds)
+          onSelectionChange(selectedNodes.map((node) => node.id), selectedEdges.map((edge) => edge.id))
         }}
         onMoveStart={onCanvasInteract}
         onNodeDragStart={() => {
@@ -1843,30 +1827,33 @@ export function GraphCanvas({ snapshot, notebookDrafts = [], onUpdateNotebookDra
         }}
         defaultEdgeOptions={{ markerEnd: { type: MarkerType.ArrowClosed } }}
         onDragOver={(event) => {
-          if (!draggedBlock) {
+          if (!draggedBlock?.previewSize) {
             return
           }
           event.preventDefault()
           event.dataTransfer.dropEffect = 'copy'
-        }}
-        onDragEnter={(event) => {
-          if (!draggedBlock) {
-            return
-          }
-          event.preventDefault()
+          const pos = creationTopLeft(palettePointer(event.clientX, event.clientY), draggedBlock.previewSize)
+          setPalettePosition((current) => current?.x === pos.x && current.y === pos.y ? current : pos)
         }}
         onDrop={(event) => {
           if (!draggedBlock) {
             return
           }
           event.preventDefault()
-          const position = screenToFlowPosition({ x: event.clientX, y: event.clientY })
+          const position = palettePointer(event.clientX, event.clientY)
+          setPalettePosition(null)
           onBlockDrop(position.x, position.y)
         }}
       >
         <Panel position="top-left" className="graph-panel-note">Drag nodes, connect ports, or inspect blocks.</Panel>
         <Background color="rgba(24, 53, 43, 0.24)" gap={20} size={2.2} />
       </ReactFlow>
+      {draggedBlock && palettePosition ? (
+        <PaletteDragPreview
+          entry={draggedBlock}
+          transform={`translate(${transform[0] + palettePosition.x * transform[2]}px, ${transform[1] + palettePosition.y * transform[2]}px) scale(${transform[2]})`}
+        />
+      ) : null}
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Cog, Download, Info, RotateCcw } from '../../components/Icons'
+import { ViewportPopover } from '../../components/ViewportPopover'
 import type { AssetFilter, AssetHighlight, AssetSort, AssetRecord, PreparedTablePayload } from '../../lib/types'
 import {
   assetExportFilename,
@@ -129,7 +130,6 @@ function AssetPanelHeaderActions({
 }) {
   const [openMenu, setOpenMenu] = useState<'export' | 'info' | 'settings' | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
-  const actionsRef = useRef<HTMLDivElement | null>(null)
   const exportKind = asset.asset_type === 'markdown' || asset.asset_type === 'iframe' || asset.asset_type === 'dataframe'
     ? asset.asset_type
     : ['bar_chart', 'histogram', 'pie_chart', 'scatter_plot'].includes(asset.asset_type ?? '') ? 'vega' : null
@@ -145,7 +145,7 @@ function AssetPanelHeaderActions({
     setExportError(null)
     try {
       await action()
-      setOpenMenu(null)
+      setOpenMenu((current) => current === 'export' ? null : current)
     } catch (error) {
       setExportError(error instanceof Error ? error.message : 'The export failed.')
     }
@@ -159,37 +159,24 @@ function AssetPanelHeaderActions({
     return svg
   }
 
-  useEffect(() => {
-    if (openMenu === null || typeof document === 'undefined') {
-      return
-    }
-    const handlePointerDown = (event: PointerEvent) => {
-      if (actionsRef.current?.contains(event.target as Node)) {
-        return
-      }
-      setOpenMenu(null)
-    }
-    document.addEventListener('pointerdown', handlePointerDown)
-    return () => document.removeEventListener('pointerdown', handlePointerDown)
-  }, [openMenu])
-
   return (
-    <div ref={actionsRef} className="asset-panel-header-actions">
+    <div className="asset-panel-header-actions">
       {showExportActions && hasExportActions ? (
-        <details className="asset-panel-action-menu" open={openMenu === 'export'}>
-          <summary
+        <>
+          <button
+            type="button"
             className="asset-panel-action-button"
             aria-label="Export asset"
+            aria-expanded={openMenu === 'export'}
             title="Export asset"
-            onClick={(event) => {
-              event.preventDefault()
+            onClick={() => {
               setExportError(null)
               setOpenMenu((current) => current === 'export' ? null : 'export')
             }}
           >
             <Download width={14} height={14} />
-          </summary>
-          <div className="asset-panel-action-popover asset-panel-export-popover">
+          </button>
+          <ViewportPopover open={openMenu === 'export'} onDismiss={() => setOpenMenu((current) => current === 'export' ? null : current)} className="asset-panel-action-popover asset-panel-export-popover">
             {exportKind === 'dataframe' && dataFramePreview ? (
               <p className="asset-panel-export-warning">⚠️ This will only export the currently displayed preview ({dataFramePreview.rows.length} rows)</p>
             ) : null}
@@ -225,8 +212,8 @@ function AssetPanelHeaderActions({
               ) : null}
             </div>
             {exportError ? <p className="asset-panel-export-status" role="alert">{exportError}</p> : null}
-          </div>
-        </details>
+          </ViewportPopover>
+        </>
       ) : null}
 
       {asset.annotation ? <>
@@ -234,60 +221,56 @@ function AssetPanelHeaderActions({
         <AssetFavoriteButton asset={asset} />
       </> : null}
 
-      <details className="asset-panel-action-menu" open={openMenu === 'info'}>
-        <summary
-          className="asset-panel-action-button"
-          aria-label="Show panel info"
-          title="Show panel info"
-          onClick={(event) => {
-            event.preventDefault()
-            setOpenMenu((current) => current === 'info' ? null : 'info')
-          }}
-        >
-          <Info width={14} height={14} />
-        </summary>
-        <div className="asset-panel-action-popover asset-panel-info-popover">
-          <dl>
-            <div>
-              <dt>Panel id</dt>
-              <dd><code>{panelInfo.panelId}</code></dd>
-            </div>
-            <div>
-              <dt>Asset</dt>
-              <dd>{panelInfo.assetTitle || panelInfo.assetName}</dd>
-            </div>
-            <div>
-              <dt>Created</dt>
-              <dd>{panelInfo.createdLabel}</dd>
-            </div>
-            <div>
-              <dt>Type</dt>
-              <dd>{panelInfo.runtimeType}</dd>
-            </div>
-          </dl>
-        </div>
-      </details>
+      <button
+        type="button"
+        className="asset-panel-action-button"
+        aria-label="Show panel info"
+        aria-expanded={openMenu === 'info'}
+        title="Show panel info"
+        onClick={() => setOpenMenu((current) => current === 'info' ? null : 'info')}
+      >
+        <Info width={14} height={14} />
+      </button>
+      <ViewportPopover open={openMenu === 'info'} onDismiss={() => setOpenMenu((current) => current === 'info' ? null : current)} className="asset-panel-action-popover asset-panel-info-popover">
+        <dl>
+          <div>
+            <dt>Panel id</dt>
+            <dd><code>{panelInfo.panelId}</code></dd>
+          </div>
+          <div>
+            <dt>Asset</dt>
+            <dd>{panelInfo.assetTitle || panelInfo.assetName}</dd>
+          </div>
+          <div>
+            <dt>Created</dt>
+            <dd>{panelInfo.createdLabel}</dd>
+          </div>
+          <div>
+            <dt>Type</dt>
+            <dd>{panelInfo.runtimeType}</dd>
+          </div>
+        </dl>
+      </ViewportPopover>
 
       {settingsBody ? (
-        <details className="asset-panel-action-menu" open={openMenu === 'settings'}>
-          <summary
+        <>
+          <button
+            type="button"
             className={`asset-panel-action-button${settingsActive ? ' is-overridden' : ''}`}
             aria-label={settingsTitle}
+            aria-expanded={openMenu === 'settings'}
             title={settingsTitle}
-            onClick={(event) => {
-              event.preventDefault()
-              setOpenMenu((current) => current === 'settings' ? null : 'settings')
-            }}
+            onClick={() => setOpenMenu((current) => current === 'settings' ? null : 'settings')}
           >
             <Cog width={14} height={14} />
-          </summary>
-          <div className="asset-panel-action-popover asset-panel-settings-popover">
+          </button>
+          <ViewportPopover open={openMenu === 'settings'} onDismiss={() => setOpenMenu((current) => current === 'settings' ? null : current)} className="asset-panel-action-popover asset-panel-settings-popover">
             <div className="asset-dataviz-settings-panel">
               {settingsTitle ? <div className="asset-dataviz-settings-heading">{settingsTitle}</div> : null}
               {settingsBody}
             </div>
-          </div>
-        </details>
+          </ViewportPopover>
+        </>
       ) : null}
     </div>
   )

@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import ast
 import io
+import json
 import sys
 from types import ModuleType, SimpleNamespace
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from bulletjournal.api.app import create_app
 from bulletjournal.api.routes.artifacts import router as artifacts_router
 from bulletjournal.api.routes.project import router
-from bulletjournal.datasets import Column, Dataset, DatasetValidationError, Schema, register_dataset_type
+from bulletjournal.datasets import Column, Dataset, DatasetValidationError, Schema, register_dataset_type, write_dataset
+from bulletjournal.datasets.codec import METADATA_KEY
 from bulletjournal.domain.enums import ArtifactRole, LineageMode, NodeKind
 from bulletjournal.domain.models import Edge, GraphData, Node, NotebookInterface, Port
 from bulletjournal.domain.type_system import normalize_type_expr, type_catalog, type_compatibility, types_compatible
@@ -65,6 +69,120 @@ def _posts():
             {'post_id': pd.Series(['a', 'b'], dtype='string'), 'text': pd.Series(['hello', 'world'], dtype='string')}
         )
     )
+
+
+@pytest.fixture
+def constant_client(tmp_path, monkeypatch):
+    monkeypatch.setattr('bulletjournal.services.template_service.discover_template_providers', lambda: [])
+    app = create_app(project_path=init_project_root(tmp_path / 'project').root)
+    with TestClient(app) as client:
+
+        def add_constant(data_type, node_id='constant'):
+            snapshot = client.get('/api/v1/project/snapshot').json()
+            response = client.patch(
+                '/api/v1/graph',
+                json={
+                    'graph_version': snapshot['graph']['meta']['graph_version'],
+                    'operations': [{'type': 'add_constant_node', 'node_id': node_id, 'data_type': data_type}],
+                },
+            )
+            assert response.status_code == 200, response.text
+            return client
+
+        yield add_constant
+
+
+def test_constant_upload_preserves_unicode_filename_and_accepts_legacy_header(constant_client):
+    client = constant_client('file')
+    filename = 'résumé + 100% 日本語 🚀.txt'
+    upload_url = '/api/v1/constants/constant/upload'
+    artifact_url = '/api/v1/artifacts/constant/value'
+    response = client.post(
+        upload_url, params={'filename': filename}, headers={'X-Filename': 'fallback.bin'}, content=b'hello'
+    )
+    assert response.status_code == 200, response.text
+    assert client.get(artifact_url).json()['preview']['original_filename'] == filename
+    assert client.get(f'{artifact_url}/download').content == b'hello'
+
+    response = client.post(upload_url, headers={'X-Filename': 'legacy%20name.txt'}, content=b'hello')
+    assert response.status_code == 200, response.text
+    assert client.get(artifact_url).json()['preview']['original_filename'] == 'legacy%20name.txt'
+
+
+def test_dataset_constant_upload_preserves_concrete_type_metadata_and_bytes(constant_client):
+    client = constant_client('Dataset')
+    dataset = IntegrationPosts(_posts().df, annotations={'label': 'Été 日本語'})
+    encoded = io.BytesIO()
+    write_dataset(dataset, encoded)
+    table = pq.read_table(io.BytesIO(encoded.getvalue()))
+    uploaded = io.BytesIO()
+    pq.write_table(table.replace_schema_metadata({**table.schema.metadata, b'extra': b'keep me'}), uploaded)
+    constant_client('file', 'plain_file')
+    plain_upload = client.post(
+        '/api/v1/constants/plain_file/upload', params={'filename': 'ordinary-file.parquet'}, content=uploaded.getvalue()
+    )
+    assert plain_upload.status_code == 200, plain_upload.text
+
+    upload_url = '/api/v1/constants/constant/upload'
+    artifact_url = '/api/v1/artifacts/constant/value'
+    params = {'filename': 'publications.parquet', 'dataframe_format': 'parquet'}
+    response = client.post(upload_url, params=params, content=uploaded.getvalue())
+    assert response.status_code == 200, response.text
+    artifact = client.get(artifact_url).json()
+    assert artifact['data_type'] == 'IntegrationPosts'
+    assert artifact['storage_kind'] == 'parquet'
+    assert artifact['preview']['description'] == dataset.describe()
+    assert artifact['preview']['original_filename'] == params['filename']
+    assert client.get(f'{artifact_url}/download').content == uploaded.getvalue()
+    plain_artifact = client.get('/api/v1/artifacts/plain_file/value').json()
+    assert plain_artifact['artifact_hash'] == artifact['artifact_hash']
+    assert plain_artifact['data_type'] == 'file'
+    assert plain_artifact['preview']['original_filename'] == 'ordinary-file.parquet'
+    retry = client.post(upload_url, params=params, content=uploaded.getvalue())
+    assert retry.status_code == 200, retry.text
+    assert client.get(artifact_url).json() == artifact
+    assert client.get('/api/v1/constants/constant/value').status_code == 400
+    assert client.post('/api/v1/constants/constant/value', json={'value': {}}).status_code == 400
+
+    plain = io.BytesIO()
+    dataset.df.to_parquet(plain)
+    unknown = io.BytesIO()
+    description = {**dataset.describe(), 'type': 'MissingDatasetProvider'}
+    pq.write_table(table.replace_schema_metadata({METADATA_KEY: json.dumps(description).encode()}), unknown)
+    for invalid, message in [
+        (plain.getvalue(), 'plain table'),
+        (unknown.getvalue(), 'MissingDatasetProvider'),
+        (b'not a parquet file', 'Failed to import Dataset'),
+    ]:
+        response = client.post(upload_url, params=params, content=invalid)
+        assert response.status_code == 400, response.text
+        assert message in response.text
+        assert client.get(artifact_url).json() == artifact
+
+    checkpoint = client.post('/api/v1/checkpoints')
+    assert checkpoint.status_code == 200, checkpoint.text
+    assert client.post('/api/v1/constants/constant/value', json={'clear': True}).status_code == 200
+    checkpoint_id = checkpoint.json()['checkpoint_id']
+    restored = client.post(f'/api/v1/checkpoints/{checkpoint_id}/restore')
+    assert restored.status_code == 200, restored.text
+    artifact_after_restore = client.get(artifact_url).json()
+    assert artifact_after_restore['data_type'] == artifact['data_type']
+    assert artifact_after_restore['preview'] == artifact['preview']
+    assert client.get(f'{artifact_url}/download').content == uploaded.getvalue()
+
+
+def test_dataset_constant_upload_rejects_incompatible_subtype(constant_client):
+    client = constant_client('IntegrationUsers')
+    uploaded = io.BytesIO()
+    write_dataset(_posts(), uploaded)
+    response = client.post(
+        '/api/v1/constants/constant/upload?dataframe_format=parquet',
+        headers={'X-Filename': 'posts.parquet'},
+        content=uploaded.getvalue(),
+    )
+    assert response.status_code == 400, response.text
+    assert 'IntegrationPosts' in response.text and 'IntegrationUsers' in response.text
+    assert client.get('/api/v1/artifacts/constant/value').json()['state'] == 'pending'
 
 
 def _producer(tmp_path, declaration='IntegrationDocuments'):

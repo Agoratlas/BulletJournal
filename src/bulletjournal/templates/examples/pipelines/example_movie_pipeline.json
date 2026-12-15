@@ -214,58 +214,42 @@
     {
       "node_id": "movie_dataset_url",
       "x": 1140,
-      "y": 580,
-      "w": 100,
-      "h": 40
+      "y": 580
     },
     {
       "node_id": "ratings_dataset_url",
       "x": 1700,
-      "y": 840,
-      "w": 100,
-      "h": 40
+      "y": 840
     },
     {
       "node_id": "movie_dataset_download",
       "x": 1280,
-      "y": 520,
-      "w": 360,
-      "h": 220
+      "y": 520
     },
     {
       "node_id": "duration_and_date_analysis",
       "x": 1840,
-      "y": 260,
-      "w": 360,
-      "h": 220
+      "y": 260
     },
     {
       "node_id": "advanced_rating_analysis",
       "x": 1840,
-      "y": 780,
-      "w": 360,
-      "h": 220
+      "y": 780
     },
     {
       "node_id": "movie_genre_analysis",
       "x": 1840,
-      "y": 520,
-      "w": 360,
-      "h": 220
+      "y": 520
     },
     {
       "node_id": "movie_recommendation",
       "x": 2400,
-      "y": 520,
-      "w": 360,
-      "h": 220
+      "y": 520
     },
     {
       "node_id": "analysis_dashboard",
       "x": 1900,
-      "y": 0,
-      "w": 240,
-      "h": 140
+      "y": 0
     }
   ]
 }

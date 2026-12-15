@@ -1,8 +1,8 @@
 import { appUrl } from './api'
 import { NOTE_SIZE } from './note'
-import { GRID_SIZE, artifactsAfterGraphOperations, dependencyNodeIds, inputBindingSource, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers'
+import { CONSTANT_NODE_HEIGHT, CONSTANT_NODE_WIDTH, GRID_SIZE, PORT_ROW_HEIGHT, STANDARD_NODE_HEADER_HEIGHT, artifactsAfterGraphOperations, dependencyNodeIds, inputBindingSource, pipelineTemplateNodeTitle, removedOrganizerPortKeys } from './helpers'
 import type { ArtifactRecord, DashboardRecord, GraphPatchOperation, GraphPatchResponse, LayoutRecord, NodeRecord, ProjectSnapshot, TemplateRecord } from './types'
-import type { AppNotice, ConstantValueType, GraphMutationPlan, OptimisticGraphState, PaletteEntry, PortActionMenuState, SnapshotLike } from '../appTypes'
+import type { AppNotice, ConstantValueType, GraphMutationPlan, OptimisticGraphState, PaletteEntry, PalettePreviewBlock, PortActionMenuState, SnapshotLike } from '../appTypes'
 
 type EditorSessionNoticeDetails = {
   session_id: string
@@ -989,21 +989,67 @@ export function latestNodeRunFailure(snapshot: ProjectSnapshot, nodeId: string) 
   return run
 }
 
-export function pipelineTopLeftForCenter(template: TemplateRecord, center: { x: number; y: number }): { x: number; y: number } {
-  const layout = template.definition?.layout ?? []
-  if (!layout.length) {
-    return center
+const notebookBaseHeight = STANDARD_NODE_HEADER_HEIGHT + GRID_SIZE * 4 + 1
+
+export function creationBlockSize(kind: NodeRecord['kind'] | 'empty', notebook?: TemplateRecord, laneCount = 0) {
+  switch (kind) {
+    case 'note': return { width: NOTE_SIZE, height: NOTE_SIZE }
+    case 'area': return { width: 480, height: 280 }
+    case 'constant': return { width: CONSTANT_NODE_WIDTH, height: CONSTANT_NODE_HEIGHT }
+    case 'organizer': return { width: 160, height: PORT_ROW_HEIGHT * Math.max(1, laneCount) }
+    case 'dashboard': return { width: 240, height: 140 }
+    case 'empty': return { width: 360, height: notebookBaseHeight }
+    default: return {
+      width: 360,
+      height: notebookBaseHeight + PORT_ROW_HEIGHT * Math.max(notebook?.input_count ?? 0, notebook?.output_count ?? 0),
+    }
   }
-  const minX = Math.min(...layout.map((entry) => entry.x))
-  const minY = Math.min(...layout.map((entry) => entry.y))
-  const maxRight = Math.max(...layout.map((entry) => entry.x + entry.w))
-  const maxBottom = Math.max(...layout.map((entry) => entry.y + entry.h))
-  const width = maxRight - minX
-  const height = maxBottom - minY
+}
+
+export function palettePreview(entry: PaletteEntry, templates: TemplateRecord[]): Pick<PaletteEntry, 'previewBlocks' | 'previewSize'> {
+  const template = templates.find((item) => item.ref === entry.templateRef)
+  const layout = template?.definition?.layout ?? []
+  const nodes = template?.definition?.nodes ?? []
+  let previewBlocks: PalettePreviewBlock[] = []
+  if (entry.kind === 'pipeline' && layout.length) {
+    const minX = Math.min(...layout.map((item) => item.x))
+    const minY = Math.min(...layout.map((item) => item.y))
+    const nodesById = new Map(nodes.map((node) => [node.id, node]))
+    previewBlocks = layout.flatMap((item) => {
+      const node = nodesById.get(item.node_id)
+      if (!node) return []
+      const notebook = templates.find((record) => record.ref === node.template_ref)
+      const defaults = creationBlockSize(node.kind, notebook, node.ui?.organizer_ports?.length)
+      const resizable = node.kind === 'area' || node.kind === 'note'
+      return [{
+        key: node.id,
+        title: pipelineTemplateNodeTitle({ templates }, node),
+        kind: node.kind,
+        x: snapToGrid(item.x - minX),
+        y: snapToGrid(item.y - minY),
+        width: (resizable ? item.w : undefined) ?? defaults.width,
+        height: (resizable ? item.h : undefined) ?? defaults.height,
+      }]
+    })
+  }
+  if (!previewBlocks.length) {
+    const kind = entry.kind === 'empty' || entry.kind === 'template' || entry.kind === 'pipeline' ? 'notebook' : entry.kind
+    previewBlocks = [{
+      key: entry.key, title: entry.title, kind, x: 0, y: 0,
+      ...creationBlockSize(entry.kind === 'empty' ? 'empty' : kind, template),
+    }]
+  }
   return {
-    x: center.x - width / 2,
-    y: center.y - height / 2,
+    previewBlocks,
+    previewSize: {
+      width: Math.max(...previewBlocks.map((block) => block.x + block.width)),
+      height: Math.max(...previewBlocks.map((block) => block.y + block.height)),
+    },
   }
+}
+
+export function creationTopLeft(center: { x: number; y: number }, size: { width: number; height: number }) {
+  return { x: snapToGrid(center.x - size.width / 2), y: snapToGrid(center.y - size.height / 2) }
 }
 
 export function snapToGrid(value: number): number {

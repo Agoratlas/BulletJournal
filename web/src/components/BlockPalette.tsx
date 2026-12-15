@@ -1,8 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 
 import type { PaletteEntry, PalettePreviewBlock } from '../appTypes'
-import { CONSTANT_NODE_HEIGHT, CONSTANT_NODE_WIDTH } from '../lib/helpers'
-import { NOTE_SIZE, NOTE_COLORS } from '../lib/note'
+import { NOTE_COLORS } from '../lib/note'
 import { ChevronDown } from './Icons'
 
 type PaletteTreeNode = PaletteDirectoryNode | PaletteEntryNode
@@ -31,18 +30,16 @@ export function BlockPalette({
   onInspectEntry,
   onDragStart,
   onDragEnd,
-  previewScale,
 }: {
   entries: PaletteEntry[]
   groupTemplatesByProvider: boolean
   searchActive: boolean
   onCreate: (entry: PaletteEntry) => Promise<void>
   onInspectEntry: (entry: PaletteEntry) => void
-  onDragStart: (entry: PaletteEntry, position?: { x: number; y: number }) => void
+  onDragStart: (entry: PaletteEntry) => void
   onDragEnd: () => void
-  previewScale: number
 }) {
-  const dragPreviewRef = useRef<HTMLDivElement | null>(null)
+  const dragImageRef = useRef<HTMLSpanElement>(null)
   const [expandedDirectories, setExpandedDirectories] = useState<Record<string, boolean>>({})
   const sections = useMemo(
     () => buildPaletteSections(entries, groupTemplatesByProvider),
@@ -102,24 +99,12 @@ export function BlockPalette({
           onClick={() => void onCreate(node.entry)}
           draggable
           onDragStart={(event) => {
-            const preview = createPaletteDragPreview(node.entry, previewScale)
-            dragPreviewRef.current?.remove()
-            dragPreviewRef.current = preview
-            document.body.appendChild(preview)
             event.dataTransfer.effectAllowed = 'copy'
             event.dataTransfer.setData('text/plain', node.entry.key)
-            event.dataTransfer.setDragImage(
-              preview,
-              preview.offsetWidth / 2,
-              preview.offsetHeight / 2,
-            )
-            onDragStart(node.entry, { x: event.clientX, y: event.clientY })
+            if (dragImageRef.current) event.dataTransfer.setDragImage(dragImageRef.current, 0, 0)
+            onDragStart(node.entry)
           }}
-          onDragEnd={() => {
-            dragPreviewRef.current?.remove()
-            dragPreviewRef.current = null
-            onDragEnd()
-          }}
+          onDragEnd={onDragEnd}
         >
           <span className="palette-entry-label">{node.entry.title}</span>
         </button>
@@ -141,6 +126,7 @@ export function BlockPalette({
 
   return (
     <div className="block-palette">
+      <span className="palette-drag-image" ref={dragImageRef} aria-hidden="true" />
       {sections.map((section) => renderNode(section, 0))}
     </div>
   )
@@ -268,88 +254,29 @@ function ensureChildDirectory(parent: PaletteDirectoryNode, label: string): Pale
   return directory
 }
 
-function createPaletteDragPreview(entry: PaletteEntry, previewScale: number): HTMLDivElement {
-  const scale = Math.max(previewScale, 0.10)
-  const previewBlocks = entry.previewBlocks?.length ? entry.previewBlocks : [defaultPreviewBlock(entry)]
-  const preview = document.createElement('div')
-  preview.className = `palette-drag-preview kind-${entry.kind}`
-  preview.style.width = `${Math.max((entry.previewSize?.width ?? 360) * scale, 1)}px`
-  preview.style.height = `${Math.max((entry.previewSize?.height ?? 220) * scale, 1)}px`
-  preview.style.setProperty('--palette-preview-scale', String(scale))
-
-  const canvas = document.createElement('div')
-  canvas.className = 'palette-drag-preview-canvas'
-  preview.appendChild(canvas)
-
-  for (const block of previewBlocks) {
-    canvas.appendChild(createPalettePreviewBlock(block, scale))
-  }
-
-  return preview
+export function PaletteDragPreview({ entry, transform }: { entry: PaletteEntry; transform: string }) {
+  return (
+    <div className={`palette-drag-preview kind-${entry.kind}`} style={{ transform, '--note-color': NOTE_COLORS.yellow } as React.CSSProperties} aria-hidden="true">
+      {entry.previewBlocks?.map((block) => <PalettePreviewNode key={block.key} block={block} />)}
+    </div>
+  )
 }
 
-function createPalettePreviewBlock(block: PalettePreviewBlock, scale: number): HTMLDivElement {
-  const node = document.createElement('div')
-  node.className = `palette-drag-preview-node kind-${block.kind}`
-  node.style.left = `${block.x * scale}px`
-  node.style.top = `${block.y * scale}px`
-  node.style.width = `${Math.max(block.width * scale, 1)}px`
-  node.style.height = `${Math.max(block.height * scale, 1)}px`
-
-  if (block.kind === 'note') {
-    node.style.setProperty('--note-color', NOTE_COLORS.yellow)
-    return node
-  }
-  if (block.kind === 'area') {
-    return node
-  }
-
-  if (block.kind === 'constant') {
-    node.textContent = 'Constant'
-    return node
-  }
-
-  const header = document.createElement('div')
-  header.className = 'palette-drag-preview-node-header'
-
-  const badge = document.createElement('div')
-  badge.className = 'palette-drag-preview-badge'
-  badge.textContent = block.kind === 'organizer' ? 'O' : block.kind === 'dashboard' ? 'D' : 'N'
-  header.appendChild(badge)
-
-  const copy = document.createElement('div')
-  copy.className = 'palette-drag-preview-copy'
-
-  const title = document.createElement('strong')
-  title.textContent = block.title
-  copy.appendChild(title)
-
-  const subtitle = document.createElement('span')
-  subtitle.textContent = block.kind === 'organizer' ? 'Organizer' : block.kind === 'dashboard' ? 'Dashboard' : 'Notebook'
-  copy.appendChild(subtitle)
-  header.appendChild(copy)
-
-  const body = document.createElement('div')
-  body.className = 'palette-drag-preview-node-body'
-
-  const footer = document.createElement('div')
-  footer.className = 'palette-drag-preview-node-footer'
-
-  node.appendChild(header)
-  node.appendChild(body)
-  node.appendChild(footer)
-  return node
-}
-
-function defaultPreviewBlock(entry: PaletteEntry): PalettePreviewBlock {
-  if (entry.kind === 'note') return { key: entry.key, title: entry.title, kind: 'note', x: 0, y: 0, width: NOTE_SIZE, height: NOTE_SIZE }
-  return {
-    key: entry.key,
-    title: entry.title,
-    kind: entry.kind === 'constant' ? 'constant' : entry.kind === 'organizer' ? 'organizer' : entry.kind === 'area' ? 'area' : entry.kind === 'dashboard' ? 'dashboard' : 'notebook',
-    x: 0,
-    y: 0,
-    width: entry.previewSize?.width ?? (entry.kind === 'constant' ? CONSTANT_NODE_WIDTH : entry.kind === 'organizer' ? 160 : entry.kind === 'area' ? 320 : entry.kind === 'dashboard' ? 240 : 360),
-    height: entry.previewSize?.height ?? (entry.kind === 'constant' ? CONSTANT_NODE_HEIGHT : entry.kind === 'organizer' ? 140 : entry.kind === 'area' ? 220 : entry.kind === 'dashboard' ? 140 : 220),
-  }
+function PalettePreviewNode({ block }: { block: PalettePreviewBlock }) {
+  return (
+    <div className={`palette-drag-preview-node kind-${block.kind}`} style={{ left: block.x, top: block.y, width: block.width, height: block.height }}>
+      {block.kind === 'constant' || block.kind === 'organizer' ? (
+        <span>{block.kind === 'constant' ? 'Constant' : block.title}</span>
+      ) : block.kind === 'notebook' || block.kind === 'dashboard' ? (
+        <>
+          <div className="palette-drag-preview-node-header">
+            <span className="palette-drag-preview-badge">{block.kind === 'notebook' ? 'N' : 'D'}</span>
+            <strong>{block.title}</strong>
+          </div>
+          <div className="palette-drag-preview-node-body" />
+          <div className="palette-drag-preview-node-footer" />
+        </>
+      ) : null}
+    </div>
+  )
 }

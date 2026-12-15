@@ -214,6 +214,8 @@ class CheckpointService:
                 )
             }
             entry['version']['warnings'] = json.loads(row.get('warning_json') or '[]')
+            if row.get('upload_metadata_json') is not None:
+                entry['version']['upload_metadata'] = json.loads(row['upload_metadata_json'])
             entry['object'] = CheckpointService._object_manifest_entry(row)
         return entry
 
@@ -448,7 +450,7 @@ class CheckpointService:
                 cursor = connection.execute(
                     'INSERT INTO artifact_versions (node_id, artifact_name, role, artifact_hash, source_hash, '
                     'upstream_code_hash, upstream_data_hash, run_id, lineage_mode, created_at, warning_json, '
-                    'incarnation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    'incarnation_id, upload_metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                     (
                         node.id,
                         name,
@@ -462,6 +464,7 @@ class CheckpointService:
                         version['created_at'],
                         json_dumps(version['warnings']),
                         node.incarnation_id,
+                        json_dumps(version['upload_metadata']) if 'upload_metadata' in version else None,
                     ),
                 )
                 version_id = int(cursor.lastrowid)
@@ -687,6 +690,8 @@ class CheckpointService:
             'created_at',
         )
         if any(row[key] != expected[key] for key in fields) or json.loads(row['warning_json']) != expected['warnings']:
+            return None
+        if json.loads(row['upload_metadata_json'] or 'null') != expected.get('upload_metadata'):
             return None
         return version_id
 

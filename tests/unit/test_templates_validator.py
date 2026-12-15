@@ -66,6 +66,33 @@ def test_validate_pipeline_template_reports_invalid_json(tmp_path: Path) -> None
     assert issues[0]['details']['line'] == 1
 
 
+@pytest.mark.parametrize(
+    ('node', 'dimensions'),
+    [
+        ({'kind': 'notebook', 'template_ref': 'book'}, {'w': 320}),
+        ({'kind': 'organizer'}, {'h': None}),
+        ({'kind': 'constant', 'artifact_name': 'value', 'data_type': 'int'}, {'w': 100, 'h': 40}),
+        ({'kind': 'dashboard', 'dashboard': {}}, {'w': 240, 'h': 140}),
+        ({'kind': 'area'}, {'h': 100}),
+        ({'kind': 'note'}, {'w': 100}),
+    ],
+)
+def test_validate_pipeline_template_checks_dimensions_by_kind(monkeypatch, node, dimensions) -> None:
+    monkeypatch.setattr(validator, 'parse_notebook_interface', lambda path, node_id: _interface(node_id))
+    if node['kind'] != 'notebook':
+        node = {'title': 'Block', **node}
+    issues = validator.validate_pipeline_template_definition(
+        {
+            'nodes': [{'id': 'block', **node}],
+            'edges': [],
+            'layout': [{'node_id': 'block', 'x': -7, 'y': 10, **dimensions}],
+        },
+        notebook_paths_by_ref={'book': Path('book.py')},
+        node_id='flow',
+    )
+    assert any(issue['code'] == 'invalid_pipeline_layout' for issue in issues)
+
+
 def test_validate_pipeline_template_requires_object_root_and_lists(tmp_path: Path) -> None:
     non_object = tmp_path / 'non_object.json'
     missing_lists = tmp_path / 'missing_lists.json'
@@ -114,7 +141,7 @@ def test_validate_pipeline_template_reports_missing_refs_and_layout_mismatches(t
                 {'id': 'consumer', 'kind': 'notebook', 'template_ref': 'missing.py'},
             ],
             'edges': [],
-            'layout': [{'node_id': 'ghost', 'x': 0, 'y': 0, 'w': 1, 'h': 1}],
+            'layout': [{'node_id': 'ghost', 'x': 0, 'y': 0}],
         },
     )
 
@@ -153,8 +180,8 @@ def test_validate_pipeline_template_reports_edge_port_and_type_errors(
                 {'source_node': 'source', 'source_port': 'out', 'target_node': 'target', 'target_port': 'in'},
             ],
             'layout': [
-                {'node_id': 'source', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'target', 'x': 1, 'y': 0, 'w': 1, 'h': 1},
+                {'node_id': 'source', 'x': 0, 'y': 0},
+                {'node_id': 'target', 'x': 1, 'y': 0},
             ],
         },
     )
@@ -207,8 +234,8 @@ def test_validate_pipeline_template_accepts_valid_constant_pipeline(
                 },
             ],
             'layout': [
-                {'node_id': 'upload', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'consumer', 'x': 1, 'y': 0, 'w': 1, 'h': 1},
+                {'node_id': 'upload', 'x': 0, 'y': 0},
+                {'node_id': 'consumer', 'x': 1, 'y': 0},
             ],
         },
     )
@@ -257,8 +284,8 @@ def test_validate_pipeline_template_trusts_conditional_dataset_edges(tmp_path):
                 {'source_node': 'source', 'source_port': 'table', 'target_node': 'target', 'target_port': 'table'}
             ],
             'layout': [
-                {'node_id': 'source', 'x': 0, 'y': 0, 'w': 100, 'h': 100},
-                {'node_id': 'target', 'x': 100, 'y': 0, 'w': 100, 'h': 100},
+                {'node_id': 'source', 'x': 0, 'y': 0},
+                {'node_id': 'target', 'x': 100, 'y': 0},
             ],
         },
     )
@@ -305,8 +332,8 @@ def test_validate_pipeline_template_accepts_prepopulated_json_constant(
                 },
             ],
             'layout': [
-                {'node_id': 'threshold_source', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'consumer', 'x': 1, 'y': 0, 'w': 1, 'h': 1},
+                {'node_id': 'threshold_source', 'x': 0, 'y': 0},
+                {'node_id': 'consumer', 'x': 1, 'y': 0},
             ],
         },
     )
@@ -323,7 +350,7 @@ def test_validate_pipeline_template_rejects_constant_without_artifact_name(tmp_p
                 {'id': 'source', 'title': 'Source', 'kind': 'constant', 'data_type': 'int'},
             ],
             'edges': [],
-            'layout': [{'node_id': 'source', 'x': 0, 'y': 0, 'w': 1, 'h': 1}],
+            'layout': [{'node_id': 'source', 'x': 0, 'y': 0}],
         },
     )
 
@@ -349,7 +376,7 @@ def test_validate_pipeline_template_rejects_prepopulated_non_json_constant_type(
                 },
             ],
             'edges': [],
-            'layout': [{'node_id': 'series_source', 'x': 0, 'y': 0, 'w': 1, 'h': 1}],
+            'layout': [{'node_id': 'series_source', 'x': 0, 'y': 0}],
         },
     )
 
@@ -396,9 +423,9 @@ def test_validate_pipeline_template_accepts_organizer_node(
                 {'source_node': 'organizer', 'source_port': 'value', 'target_node': 'consumer', 'target_port': 'value'},
             ],
             'layout': [
-                {'node_id': 'source', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'organizer', 'x': 1, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'consumer', 'x': 2, 'y': 0, 'w': 1, 'h': 1},
+                {'node_id': 'source', 'x': 0, 'y': 0},
+                {'node_id': 'organizer', 'x': 1, 'y': 0},
+                {'node_id': 'consumer', 'x': 2, 'y': 0},
             ],
         },
     )
@@ -448,8 +475,8 @@ def test_validate_pipeline_template_reports_graph_validation_errors(
                 {'source_node': 'b', 'source_port': 'out', 'target_node': 'a', 'target_port': 'in'},
             ],
             'layout': [
-                {'node_id': 'a', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'b', 'x': 1, 'y': 0, 'w': 1, 'h': 1},
+                {'node_id': 'a', 'x': 0, 'y': 0},
+                {'node_id': 'b', 'x': 1, 'y': 0},
             ],
         },
     )
@@ -496,8 +523,8 @@ def test_validate_pipeline_template_accepts_dashboard_node(tmp_path: Path) -> No
             ],
             'edges': [],
             'layout': [
-                {'node_id': 'analysis', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'dashboard_view', 'x': 1, 'y': 0, 'w': 1, 'h': 1},
+                {'node_id': 'analysis', 'x': 0, 'y': 0},
+                {'node_id': 'dashboard_view', 'x': 1, 'y': 0},
             ],
         },
     )
@@ -551,9 +578,9 @@ def test_validate_pipeline_template_rejects_dashboard_panel_outside_sources(
             ],
             'edges': [],
             'layout': [
-                {'node_id': 'analysis', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'other', 'x': 1, 'y': 0, 'w': 1, 'h': 1},
-                {'node_id': 'dashboard_view', 'x': 2, 'y': 0, 'w': 1, 'h': 1},
+                {'node_id': 'analysis', 'x': 0, 'y': 0},
+                {'node_id': 'other', 'x': 1, 'y': 0},
+                {'node_id': 'dashboard_view', 'x': 2, 'y': 0},
             ],
         },
     )

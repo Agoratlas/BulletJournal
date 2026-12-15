@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from bulletjournal.api.schemas import (
     ArtifactStateChangeRequest,
@@ -108,17 +109,20 @@ def download_dataframe_preview(node_id: str, artifact_name: str, payload: AssetP
 
 
 @router.post('/constants/{node_id}/upload')
-async def upload_constant(node_id: str, request: Request, dataframe_format: str = 'csv_comma'):
+async def upload_constant(
+    node_id: str, request: Request, dataframe_format: str | None = None, filename: str | None = None
+):
     container = request.app.state.container
     content = await request.body()
-    filename = request.headers.get('x-filename', 'upload.bin')
+    filename = filename or request.headers.get('x-filename', 'upload.bin')
     mime_type = request.headers.get('content-type')
-    result = container.artifact_service.upload_file(
+    result = await run_in_threadpool(
+        container.artifact_service.upload_file,
         node_id,
         filename,
         content,
         mime_type,
-        dataframe_format=_resolve_dataframe_upload_format(dataframe_format),
+        dataframe_format=None if dataframe_format is None else _resolve_dataframe_upload_format(dataframe_format),
     )
     return {
         'node_id': node_id,

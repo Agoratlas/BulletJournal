@@ -7,12 +7,17 @@ import { createServer } from 'vite'
 
 let dialogs
 let NotebookAssetPanels
+let PaletteDragPreview
+let palettePreview
+let creationTopLeft
 
 before(async () => {
   const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false } })
   try {
     dialogs = await server.ssrLoadModule('/src/components/Dialogs.tsx')
     ;({ NotebookAssetPanels } = await server.ssrLoadModule('/src/assets/NotebookAssetPanels.tsx'))
+    ;({ PaletteDragPreview } = await server.ssrLoadModule('/src/components/BlockPalette.tsx'))
+    ;({ palettePreview, creationTopLeft } = await server.ssrLoadModule('/src/lib/appHelpers.ts'))
   } finally {
     await server.close()
   }
@@ -48,6 +53,49 @@ test('pipeline preview omits its redundant note and retains suffix guidance', ()
   assert.ok(markup.includes('Resulting node IDs'))
   assert.ok(markup.includes('Optional. Leave blank'))
   assert.equal(markup.includes('Preview of the nodes created'), false)
+})
+
+test('palette previews size block content and snap the pipeline layout and origin', () => {
+  const notebook = { ref: 'provider/report', kind: 'notebook', title: 'Report', input_count: 1, output_count: 3 }
+  const pipeline = {
+    ref: 'provider/workflow',
+    kind: 'pipeline',
+    definition: {
+      nodes: [
+        { id: 'report', kind: 'notebook', template_ref: notebook.ref },
+        { id: 'organizer', kind: 'organizer', title: 'Organizer', ui: { organizer_ports: [{}, {}] } },
+        { id: 'area', kind: 'area', title: 'Area' },
+      ],
+      layout: [
+        { node_id: 'report', x: -3, y: 14 },
+        { node_id: 'organizer', x: 402, y: 11 },
+        { node_id: 'area', x: -32, y: -5, w: 660, h: 340 },
+      ],
+    },
+  }
+  const standalone = palettePreview({ kind: 'template', templateRef: notebook.ref }, [notebook])
+  const { previewBlocks, previewSize } = palettePreview({ kind: 'pipeline', templateRef: pipeline.ref }, [pipeline, notebook])
+  assert.deepEqual(standalone.previewSize, { width: 360, height: 261 })
+  assert.deepEqual(previewBlocks.map(({ x, y, width, height }) => [x, y, width, height]), [
+    [20, 20, 360, 261],
+    [440, 20, 160, 80],
+    [0, 0, 660, 340],
+  ])
+  assert.deepEqual(creationTopLeft({ x: 105, y: 237 }, previewSize), { x: -220, y: 60 })
+})
+
+test('pipeline drag previews use a compact Constant label and keep notebook titles', () => {
+  const entry = {
+    kind: 'pipeline',
+    previewBlocks: [
+      { key: 'config', title: 'Detailed pipeline configuration', kind: 'constant' },
+      { key: 'report', title: 'Build report', kind: 'notebook' },
+    ],
+  }
+  const markup = renderToStaticMarkup(React.createElement(PaletteDragPreview, { entry, transform: '' }))
+  assert.ok(markup.includes('>Constant<'))
+  assert.ok(markup.includes('>Build report<'))
+  assert.ok(!markup.includes('Detailed pipeline configuration'))
 })
 
 test('asset loading and empty states use their headings without repeated explanations', () => {
