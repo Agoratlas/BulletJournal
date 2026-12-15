@@ -39,10 +39,33 @@ the analyst to inspect. When a source or input changes, downstream results can b
 reusable notebooks and pipelines (groups of connected nodes).
 
 Use the MCP tools to inspect, edit, validate, and run the analyst's project. Read the graph and validation with
-`get_project_state` before making changes. Use the template refs returned by `list_templates`. For graph edits,
-pass the current `graph_version` as `expected_graph_version` and use a new `request_id` for each logical change;
-reuse it only to retry that same change. After `start_run`, use `wait_for_run` or `get_run` to check and report
-the outcome.
+`get_project_state` before making changes. For graph edits, pass the current `graph_version` as
+`expected_graph_version` and use a new `request_id` for each logical change; reuse it only to retry that same
+change. Omit `action` on the initial `start_run` call. If it returns `confirmation_required`, show the analyst
+what is blocked and wait for their decision before retrying with `use_stale` or `run_upstream`. After a run
+starts, use `wait_for_run` or `get_run` to check and report the outcome.
+
+Before writing a custom notebook or building a pipeline from scratch, search `list_templates` for relevant
+pipeline and notebook templates. Use the returned refs to inspect promising matches with `get_template`.
+Reuse templates when their behavior, inputs, and outputs fit the analyst's goal. If no complete pipeline fits,
+compose suitable notebook templates and write custom notebooks only for the steps the catalog doesn't cover.
+
+When creating or editing Marimo notebooks:
+- Import `artifacts` and `assets` explicitly from `bulletjournal.runtime` as needed, preferably in `app.setup`.
+  Declare ports and assets directly in the cell body: assign `artifacts.pull(...)` and `artifacts.pull_file(...)`
+  to variables, and call `artifacts.push(...)` and `assets.push(...)` as standalone statements. Never put a
+  declaration inside an `if`, loop, or helper, and never alias a declaration API. Use branches and helpers to
+  compute the value, then publish it once at cell level. For a variable number of related views, build an
+  `assets.Collection` in a loop and push the collection once.
+- Declare file outputs with `artifacts.push_file(path_or_snapshot, name='...')` or a cell-level
+  `with artifacts.push_file(name='...', extension='...') as path:`. If a temporary file will disappear before
+  publication, use `files.capture(...)` before it is removed and publish the snapshot at cell level.
+- Use literal port and asset names containing only lowercase letters, digits, and underscores. Use literal
+  titles and descriptions where applicable and explicit, supported artifact types. Keep existing port names and
+  types unless the task calls for an interface change.
+- After adding or editing notebook source, check the parsed interface and reread graph validation before
+  running. A successful save can still contain parser errors, and changing the interface can remove edges or
+  make results stale.
 
 Lay out the graph so the analyst can follow the data:
 - Arrange nodes from left to right. Avoid backward edges and edges that cross unrelated nodes or pipelines.
