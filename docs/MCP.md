@@ -53,10 +53,43 @@ Gets a template by a discovered `ref`. `include_source` applies to either kind.
 ### `get_project_state`
 
 Gets compact state and always returns `graph_version`. `sections` accepts only
-`summary`, `graph`, `validation`, `notices`, and `recent_runs`; omitted sections
-default to summary, graph, validation, and notices. Use `node_ids` to restrict
-graph-oriented results to existing nodes. `run_history_limit` defaults to `20`
-and ranges from `0..100`.
+`summary`, `graph`, `validation`, `notices`, `recent_runs`, and `artifacts`;
+omitted sections default to summary, graph, validation, and notices. Use
+`node_ids` to restrict graph-oriented results and artifacts to existing nodes.
+`run_history_limit` defaults to `20` and ranges from `0..100`. `artifacts` lists
+metadata without values: `node_id`, `artifact_name`, `state`,
+`current_version_id`, `data_type`, `storage_kind`, and `tabular`.
+
+### `get_artifact_preview`
+
+Previews an artifact by `node_id` and `artifact_name`. Discover these in the
+`artifacts` section of `get_project_state`. A produced artifact is previewable
+when `tabular` is true or `storage_kind` is `json`.
+
+For DataFrame and Dataset artifacts, use the same `modifier_overrides` as the
+artifact `/prepare` endpoint. For example:
+
+```json
+{
+  "filters": [{"kind": "range", "column": "score", "lower": 10}],
+  "sort": [{"column": "score", "direction": "desc"}],
+  "page": {"index": 0, "size": 10}
+}
+```
+
+`payloads.table` contains columns, rows, page information, and the filtered
+`rows_total`. Pages are zero-based and support sizes of 10, 25, 50, or 100.
+The default is the first 10 rows. If the result exceeds 1 MB, narrow the filters
+or request a smaller page.
+
+For JSON-backed artifacts, omit modifiers. `payloads.json` contains `text`
+(up to 10 KB of UTF-8, including `null` for an empty JSON value) and `truncated`.
+A truncated excerpt may be incomplete JSON.
+
+Both results include `state` and the current `asset_version_id`. Pass that ID as
+`artifact_version_id` on subsequent reads. If a newer version is returned,
+`errors` includes `artifact_version_mismatch`; restart pagination before
+combining pages from different versions.
 
 ### `get_run` and `wait_for_run`
 

@@ -834,7 +834,7 @@ class ProjectService:
         run_history_limit: int = 20,
     ) -> dict[str, Any]:
         """Build an MCP-safe project view without filesystem or template source data."""
-        allowed = {'summary', 'graph', 'validation', 'notices', 'recent_runs'}
+        allowed = {'summary', 'graph', 'validation', 'notices', 'recent_runs', 'artifacts'}
         requested = set(sections or {'summary', 'graph', 'validation', 'notices'})
         unknown = requested - allowed
         if unknown:
@@ -886,6 +886,13 @@ class ProjectService:
             result['notices'] = [notice for notice in self.notices() if notice.get('node_id') in selected]
         if 'recent_runs' in requested:
             result['recent_runs'] = self.require_project().state_db.list_run_records()[:run_history_limit]
+        if 'artifacts' in requested:
+            fields = ('node_id', 'artifact_name', 'state', 'current_version_id', 'data_type', 'storage_kind', 'tabular')
+            result['artifacts'] = [
+                {field: head[field] for field in fields}
+                for head in self.require_project().state_db.list_artifact_heads()
+                if head['node_id'] in selected
+            ]
         return result
 
     def graph_patch_payload(self) -> dict[str, Any]:

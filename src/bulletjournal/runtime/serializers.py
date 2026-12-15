@@ -11,7 +11,13 @@ from typing import Any
 
 import pandas as pd
 
-from bulletjournal.config import IMAGE_PREVIEW_MAX_BYTES, MAX_PREVIEW_COLS, MAX_PREVIEW_ROWS, MAX_SIMPLE_PREVIEW_CHARS
+from bulletjournal.config import (
+    IMAGE_PREVIEW_MAX_BYTES,
+    MAX_INSPECTOR_PREVIEW_BYTES,
+    MAX_PREVIEW_COLS,
+    MAX_PREVIEW_ROWS,
+    MAX_SIMPLE_PREVIEW_CHARS,
+)
 from bulletjournal.datasets import Dataset, DatasetValidationError, read_dataset, write_dataset
 from bulletjournal.domain.enums import StorageKind
 from bulletjournal.domain.type_system import CANONICAL_TYPES, dataset_types, normalize_runtime_type
@@ -201,7 +207,7 @@ def _series_preview(series: pd.Series) -> dict[str, Any]:
 def _json_preview_metadata(value: Any) -> dict[str, Any]:
     inspector_text = json.dumps(value, ensure_ascii=False, indent=2)
     metadata = _preview_text_metadata(inspector_text)
-    if len(inspector_text.encode('utf-8')) <= 10_000:
+    if not metadata['inspector_truncated']:
         metadata['editor_text'] = inspector_text
     return metadata
 
@@ -230,7 +236,7 @@ def _graph_preview(value: Any, *, data_type: str) -> dict[str, Any]:
 
 
 def _preview_text_metadata(text: str) -> dict[str, Any]:
-    truncated, is_truncated = _truncate_preview_text(text, max_bytes=10_000)
+    truncated, is_truncated = _truncate_preview_text(text, max_bytes=MAX_INSPECTOR_PREVIEW_BYTES)
     if not is_truncated:
         return {'inspector_text': text, 'inspector_truncated': False}
     return {'inspector_text': truncated, 'inspector_truncated': True}

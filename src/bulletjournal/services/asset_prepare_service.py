@@ -11,6 +11,8 @@ from bulletjournal.assets.collection_utils import collection_child_definition, c
 from bulletjournal.assets.group_normalization import normalize_group_normalization
 from bulletjournal.assets.prepare_utils import ALLOWED_PAGE_SIZES, backing_dataset_object
 from bulletjournal.assets.registry import asset_registration_for_type_id
+from bulletjournal.config import MAX_INSPECTOR_PREVIEW_BYTES
+from bulletjournal.domain.enums import StorageKind
 from bulletjournal.domain.errors import InvalidRequestError, NotFoundError
 from bulletjournal.domain.type_system import is_tabular
 
@@ -244,50 +246,58 @@ class AssetPrepareService:
         modifier_overrides: dict[str, Any],
         transient_modifiers: dict[str, Any],
     ) -> dict[str, Any]:
-        head = self.project_service.require_project().state_db.get_artifact_head(node_id, artifact_name)
+        return self._prepare_artifact(
+            node_id, artifact_name, artifact_version_id, modifier_overrides, transient_modifiers, allow_json=False
+        )
+
+    def prepare_artifact_preview(
+        self,
+        node_id: str,
+        artifact_name: str,
+        *,
+        artifact_version_id: int | None,
+        modifier_overrides: dict[str, Any],
+    ) -> dict[str, Any]:
+        try:
+            return self._prepare_artifact(
+                node_id, artifact_name, artifact_version_id, modifier_overrides, {}, allow_json=True
+            )
+        except FileNotFoundError:
+            raise NotFoundError(f'Stored data for artifact `{node_id}/{artifact_name}` is unavailable.') from None
+
+    def _prepare_artifact(
+        self,
+        node_id: str,
+        artifact_name: str,
+        artifact_version_id: int | None,
+        modifier_overrides: dict[str, Any],
+        transient_modifiers: dict[str, Any],
+        *,
+        allow_json: bool,
+    ) -> dict[str, Any]:
+        project = self.project_service.require_project()
+        head = project.state_db.get_artifact_head(node_id, artifact_name)
         if head is None:
             raise NotFoundError(f'Unknown artifact `{node_id}/{artifact_name}`.')
         current_version_id = head.get('current_version_id')
         if current_version_id is None or head.get('artifact_hash') is None:
             raise InvalidRequestError(f'Artifact `{node_id}/{artifact_name}` has not been produced yet.')
-        if not is_tabular(head.get('data_type')):
-            raise InvalidRequestError(f'Artifact `{node_id}/{artifact_name}` is not a DataFrame.')
-        if not isinstance(modifier_overrides, dict) or not isinstance(transient_modifiers, dict):
-            raise InvalidRequestError('DataFrame modifiers must be objects.')
-
-        from bulletjournal.assets.types.dataframe import prepare_dataframe
-
-        project = self.project_service.require_project()
-        artifact_hash = str(head['artifact_hash'])
-        preview = head.get('preview')
-        dataset_path = (
-            None
-            if isinstance(preview, dict) and preview.get('kind') == 'empty'
-            else project.object_store.load_file_path(artifact_hash)
-        )
-        project.state_db.touch_artifact_object(artifact_hash)
-        lease_id = project.state_db.acquire_object_lease(
-            artifact_hash,
-            'artifact_prepare',
-            str(uuid.uuid4()),
-            expires_at=(datetime.now(tz=UTC) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
-        )
-        try:
-            payloads, resolved_modifiers = prepare_dataframe(
-                dataset_path=dataset_path,
-                definition={},
-                default_modifiers={
-                    'page': {'index': 0, 'size': 10},
-                    'sort': [],
-                    'filters': [],
-                    'highlights': [],
-                },
-                modifier_overrides=modifier_overrides,
-                transient_modifiers=transient_modifiers,
-                display_containers=head.get('data_type') != 'pandas.DataFrame',
+        if is_tabular(head.get('data_type')):
+            if not isinstance(modifier_overrides, dict) or not isinstance(transient_modifiers, dict):
+                raise InvalidRequestError('DataFrame modifiers must be objects.')
+            payloads, resolved_modifiers = self._prepare_tabular_artifact(
+                project, head, modifier_overrides, transient_modifiers
             )
-        finally:
-            project.state_db.release_object_lease(lease_id)
+        elif allow_json and head.get('storage_kind') == StorageKind.JSON:
+            if modifier_overrides:
+                raise InvalidRequestError('Preview modifiers are only supported for tabular artifacts.')
+            payloads = {'json': self._prepare_json_artifact(project, head)}
+            resolved_modifiers = {}
+        elif allow_json:
+            raise InvalidRequestError(f'Artifact `{node_id}/{artifact_name}` is neither tabular nor JSON-backed.')
+        else:
+            raise InvalidRequestError(f'Artifact `{node_id}/{artifact_name}` is not a DataFrame.')
+
         errors: list[dict[str, str]] = []
         if artifact_version_id is not None and artifact_version_id != current_version_id:
             errors.append(
@@ -310,6 +320,69 @@ class AssetPrepareService:
         if len(json.dumps(response, ensure_ascii=True).encode('utf-8')) > MAX_PREPARED_RESPONSE_BYTES:
             raise InvalidRequestError('Prepared artifact response exceeds the 1 MB cap.')
         return response
+
+    @staticmethod
+    def _prepare_json_artifact(project: Any, head: dict[str, Any]) -> dict[str, Any]:
+        preview = head.get('preview') or {}
+        if preview.get('kind') == 'empty':
+            return {'kind': 'json', 'text': 'null', 'truncated': False}
+        if isinstance(preview.get('inspector_text'), str):
+            return {
+                'kind': 'json',
+                'text': preview['inspector_text'],
+                'truncated': preview.get('inspector_truncated', False),
+            }
+
+        # Older JSON objects may lack inspector text. Read the stored JSON without deserializing it.
+        with project.object_store.lock.shared():
+            path = project.object_store.load_file_path(head['artifact_hash'])
+            with path.open('rb') as stream:
+                prefix = stream.read(MAX_INSPECTOR_PREVIEW_BYTES + 1)
+        return {
+            'kind': 'json',
+            'text': prefix[:MAX_INSPECTOR_PREVIEW_BYTES].decode('utf-8', errors='ignore'),
+            'truncated': len(prefix) > MAX_INSPECTOR_PREVIEW_BYTES,
+        }
+
+    @staticmethod
+    def _prepare_tabular_artifact(
+        project: Any,
+        head: dict[str, Any],
+        modifier_overrides: dict[str, Any],
+        transient_modifiers: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        from bulletjournal.assets.types.dataframe import prepare_dataframe
+
+        artifact_hash = str(head['artifact_hash'])
+        preview = head.get('preview')
+        dataset_path = (
+            None
+            if isinstance(preview, dict) and preview.get('kind') == 'empty'
+            else project.object_store.load_file_path(artifact_hash)
+        )
+        project.state_db.touch_artifact_object(artifact_hash)
+        lease_id = project.state_db.acquire_object_lease(
+            artifact_hash,
+            'artifact_prepare',
+            str(uuid.uuid4()),
+            expires_at=(datetime.now(tz=UTC) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
+        )
+        try:
+            return prepare_dataframe(
+                dataset_path=dataset_path,
+                definition={},
+                default_modifiers={
+                    'page': {'index': 0, 'size': 10},
+                    'sort': [],
+                    'filters': [],
+                    'highlights': [],
+                },
+                modifier_overrides=modifier_overrides,
+                transient_modifiers=transient_modifiers,
+                display_containers=head.get('data_type') != 'pandas.DataFrame',
+            )
+        finally:
+            project.state_db.release_object_lease(lease_id)
 
     def _collection_child_prepare_target(
         self,

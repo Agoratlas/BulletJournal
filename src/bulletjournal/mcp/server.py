@@ -20,7 +20,7 @@ from bulletjournal.services.graph_service import GRID_SIZE
 
 McpGraphOperation = GraphOperation
 McpTemplateKind = Literal['notebook', 'pipeline']
-McpProjectStateSection = Literal['summary', 'graph', 'validation', 'notices', 'recent_runs']
+McpProjectStateSection = Literal['summary', 'graph', 'validation', 'notices', 'recent_runs', 'artifacts']
 McpRunTarget = Literal['node', 'selection', 'all_stale']
 McpRunMode = Literal['run_stale', 'run_all']
 McpRunScope = Literal['node', 'ancestors', 'descendants']
@@ -130,7 +130,9 @@ def create_mcp_app(container: Any, server_config: ServerConfig):
         annotations=_READ_ONLY,
         description=(
             'Get compact project state. Valid sections are `summary`, `graph`, `validation`, '
-            '`notices`, and `recent_runs`. Omit `sections` to get summary, graph, validation, and notices. '
+            '`notices`, `recent_runs`, and `artifacts`. '
+            'Omit `sections` to get summary, graph, validation, and notices. '
+            'Use `artifacts` to discover names and versions for `get_artifact_preview`. '
             'Read graph state before graph mutations: its `graph_version` is required by '
             '`apply_graph_changes`. Graph nodes include execution metadata when available.'
         ),
@@ -145,6 +147,32 @@ def create_mcp_app(container: Any, server_config: ServerConfig):
             sections=sections,
             node_ids=node_ids,
             run_history_limit=run_history_limit,
+        )
+
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            'Preview a DataFrame, Dataset, or JSON-backed artifact. Discover `node_id` and `artifact_name` '
+            'with the `artifacts` section of `get_project_state`. For tables, `modifier_overrides` accepts '
+            '`filters` (e.g. [{"kind":"range","column":"score","lower":10}]), '
+            '`sort` (one {"column":"score","direction":"desc"}), and `page` (zero-based `index`, '
+            '`size` of 10, 25, 50, or 100). The default page is the first 10 rows. JSON previews return '
+            'up to 10 KB of text and a truncation flag and do not accept modifiers. Pass `artifact_version_id` '
+            'on follow-up reads to detect a version change.'
+        ),
+    )
+    async def get_artifact_preview(
+        node_id: str,
+        artifact_name: str,
+        modifier_overrides: dict[str, Any] | None = None,
+        artifact_version_id: int | None = None,
+    ) -> dict[str, Any]:
+        return await invoke(
+            container.asset_prepare_service.prepare_artifact_preview,
+            node_id,
+            artifact_name,
+            artifact_version_id=artifact_version_id,
+            modifier_overrides=modifier_overrides or {},
         )
 
     @server.tool(

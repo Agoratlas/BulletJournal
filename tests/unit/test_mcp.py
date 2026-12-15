@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import json
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter, ValidationError
 
 from bulletjournal.api.app import create_app
 from bulletjournal.config import ServerConfig, mcp_enabled_from_env
-from bulletjournal.domain.models import Edge
+from bulletjournal.domain.enums import ArtifactRole, LineageMode
+from bulletjournal.domain.models import Edge, Port
 from bulletjournal.mcp.server import (
     BASE_MCP_INSTRUCTIONS,
     McpGraphOperation,
@@ -18,6 +21,8 @@ from bulletjournal.mcp.server import (
     _move_nodes_in_rectangle,
     _validate_resizes,
 )
+from bulletjournal.parser.source_hash import compute_source_hash
+from bulletjournal.runtime.context import RuntimeContext
 from bulletjournal.services.graph_service import GraphService
 from bulletjournal.services.project_service import ProjectService
 from bulletjournal.services.template_service import TemplateService
@@ -162,6 +167,95 @@ def test_mcp_tool_discovery_documents_closed_values_and_workflows(monkeypatch, t
         'stderr',
     ]
     assert 'dashboard_version' in tools['update_dashboard']['description']
+
+
+def test_mcp_artifact_discovery_and_previews(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv('BULLETJOURNAL_ENABLE_MCP', '1')
+    paths = init_project_root(tmp_path / 'project')
+    app = create_app(project_path=paths.root)
+    container = app.state.container
+    container.graph_service.apply_operations(
+        container.project_service.graph().meta['graph_version'],
+        [{'type': 'add_notebook_node', 'node_id': 'producer', 'title': 'Producer'}],
+    )
+    values = {
+        'table': ('pandas.DataFrame', pd.DataFrame({'score': list(range(30))})),
+        'json': ('dict', {'groups': ['one', 'two']}),
+        'large_json': ('str', '😀' * 3_000),
+        'empty_json': ('list', None),
+        'opaque': ('pandas.Series', pd.Series([1])),
+    }
+    context = RuntimeContext(
+        project_root=paths.root,
+        node_id='producer',
+        run_id='run-artifact-preview',
+        source_hash=compute_source_hash(paths.notebook_path('producer')),
+        lineage_mode=LineageMode.MANAGED,
+        bindings={},
+        outputs={name: Port(name=name, data_type=entry[0], role=ArtifactRole.OUTPUT) for name, entry in values.items()},
+    )
+    for name, (data_type, value) in values.items():
+        context.finalize_value_push(name=name, value=value, data_type=data_type, role=ArtifactRole.OUTPUT)
+
+    with TestClient(app) as client:
+        headers = _initialize_mcp(client)
+
+        def call_tool(name: str, **arguments):
+            response = client.post(
+                '/mcp',
+                headers=headers,
+                json={
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'tools/call',
+                    'params': {'name': name, 'arguments': arguments},
+                },
+            )
+            assert response.status_code == 200
+            return response.json()['result']['structuredContent']
+
+        assert 'artifacts' not in call_tool('get_project_state')['result']
+        state = call_tool('get_project_state', sections=['artifacts'], node_ids=['producer'])['result']
+        artifacts = {item['artifact_name']: item for item in state['artifacts']}
+        assert artifacts.keys() == values.keys()
+        assert artifacts['table']['tabular'] is True
+        assert artifacts['json']['storage_kind'] == 'json'
+        assert 'preview' not in artifacts['json']
+
+        modifiers = {
+            'filters': [{'kind': 'range', 'column': 'score', 'lower': 8}],
+            'sort': [{'column': 'score', 'direction': 'desc'}],
+            'page': {'index': 1, 'size': 10},
+        }
+        table_preview = call_tool(
+            'get_artifact_preview', node_id='producer', artifact_name='table', modifier_overrides=modifiers
+        )['result']
+        rest_response = client.post('/api/v1/artifacts/producer/table/prepare', json={'modifier_overrides': modifiers})
+        assert table_preview == rest_response.json()
+        assert table_preview['payloads']['table']['rows_total'] == 22
+        assert [row['score'] for row in table_preview['payloads']['table']['rows']] == list(range(19, 9, -1))
+
+        json_preview = call_tool(
+            'get_artifact_preview', node_id='producer', artifact_name='json', artifact_version_id=0
+        )['result']
+        assert json_preview['asset_version_id'] == artifacts['json']['current_version_id']
+        assert json_preview['state'] == artifacts['json']['state']
+        assert json_preview['errors'][0]['code'] == 'artifact_version_mismatch'
+        assert json.loads(json_preview['payloads']['json']['text']) == values['json'][1]
+        assert json_preview['payloads']['json']['truncated'] is False
+
+        large_json = call_tool('get_artifact_preview', node_id='producer', artifact_name='large_json')['result']
+        assert large_json['payloads']['json']['truncated'] is True
+        assert len(large_json['payloads']['json']['text'].encode('utf-8')) <= 10_000
+        empty_json = call_tool('get_artifact_preview', node_id='producer', artifact_name='empty_json')['result']
+        assert empty_json['payloads']['json'] == {'kind': 'json', 'text': 'null', 'truncated': False}
+
+        result = call_tool(
+            'get_artifact_preview', node_id='producer', artifact_name='json', modifier_overrides={'page': {'index': 1}}
+        )
+        assert result['error']['code'] == 'invalid_argument'
+        result = call_tool('get_artifact_preview', node_id='producer', artifact_name='opaque')
+        assert result['error']['code'] == 'invalid_argument'
 
 
 def test_mcp_resource_discovery_describes_safe_context(monkeypatch, tmp_path: Path) -> None:
