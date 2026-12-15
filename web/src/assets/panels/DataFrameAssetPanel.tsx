@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
-import { downloadDataFramePreview, prepareAsset } from '../../lib/api'
+import { ApiError, downloadDataFramePreview, prepareAsset } from '../../lib/api'
 import { assetExportFilename, downloadBlob } from '../shared/exports'
-import type { AssetFilter, AssetHighlight, AssetSort } from '../../lib/types'
+import type { AssetFilter, AssetHighlight, AssetSort, PreparedTablePayload } from '../../lib/types'
 import {
   AssetPanelFrame,
-  ErrorPlaceholder,
   LoadingPlaceholder,
   OverrideIncompatibleNotice,
   PrepareErrorsNotice,
@@ -72,15 +71,7 @@ export function DataFrameAssetPanel({
   const [filters, setFilters] = useState<AssetFilter[]>(initialTableState.filters)
   const [highlights, setHighlights] = useState<AssetHighlight[]>(initialTableState.highlights ?? [])
   const [pageInput, setPageInput] = useState(String(initialTableState.page.index + 1))
-  const requiresOverrideValidation = Boolean(
-    persistedState
-    && persistedState.override_schema_hash !== null
-    && asset.override_schema_hash !== null
-    && persistedState.override_schema_hash !== asset.override_schema_hash,
-  )
   const isApplyingPersistedStateRef = useRef(false)
-  const filtersKey = JSON.stringify(filters)
-  const highlightsKey = JSON.stringify(highlights)
   const externalStateKey = useMemo(
     () => tableStateKey(initialTableState),
     [initialTableState.filters, initialTableState.highlights, initialTableState.page.index, initialTableState.page.size, initialTableState.sort?.column, initialTableState.sort?.direction],
@@ -101,7 +92,6 @@ export function DataFrameAssetPanel({
     }, { ...asset.default_modifiers, max_text_lines: defaultMaxTextLines }),
     [asset.default_modifiers, defaultMaxTextLines, filters, highlights, maxTextLines, pageIndex, pageSize, sort],
   )
-  const overrideValidationKey = requiresOverrideValidation ? stableValueKey(modifierOverrides) : null
 
   useEffect(() => {
     if (localStateKey === externalStateKey) {
@@ -129,22 +119,16 @@ export function DataFrameAssetPanel({
     }
   }, [externalStateKey, localStateKey, maxTextLines, initialMaxTextLines])
 
+  const previewTargetKey = stableValueKey([prepareNodeId, prepareAssetName, preparePanelContext, asset.current_asset_version_id, Boolean(prepare)])
+  const lastPreview = useRef<{ target: string; table: PreparedTablePayload } | null>(null)
   const prepareQuery = useQuery({
     queryKey: [
       'asset-prepare',
       prepareNodeId,
       prepareAssetName,
-      asset.current_asset_version_id,
-      pageIndex,
-      pageSize,
-      sort?.column ?? null,
-      sort?.direction ?? null,
-      filtersKey,
-      highlightsKey,
-      maxTextLines,
+      previewTargetKey,
+      modifierOverrides,
       persistedState?.override_schema_hash ?? null,
-      overrideValidationKey,
-      stableValueKey(preparePanelContext),
     ],
     queryFn: ({ signal }) => (prepare ?? prepareAsset)(prepareNodeId, prepareAssetName, {
       asset_version_id: asset.current_asset_version_id,
@@ -154,14 +138,22 @@ export function DataFrameAssetPanel({
       persisted_override_schema_hash: persistedState?.override_schema_hash ?? null,
     }, signal),
     enabled: asset.current_asset_version_id !== null,
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData, previousQuery) => previousQuery?.queryKey[3] === previewTargetKey ? previousData : undefined,
     retry: false,
   })
 
   const response = prepareQuery.data ?? null
-  const table = response?.payloads.table ?? null
+  const preparedTable = response?.payloads.table
+  const canSavePreview = prepareQuery.isSuccess && !prepareQuery.isPlaceholderData && !prepareQuery.isFetching && Boolean(preparedTable)
+  useEffect(() => {
+    if (canSavePreview && preparedTable) {
+      lastPreview.current = { target: previewTargetKey, table: preparedTable }
+    }
+  }, [canSavePreview, previewTargetKey, preparedTable])
+  const invalidRequest = prepareQuery.error instanceof ApiError && prepareQuery.error.status === 400
+  const previousTable = invalidRequest && lastPreview.current?.target === previewTargetKey ? lastPreview.current.table : null
+  const table = preparedTable ?? previousTable
   const overrideIncompatible = Boolean(response?.errors.some((error) => error.code === 'override_incompatible'))
-  const overrideValidationBlocked = requiresOverrideValidation && (prepareQuery.isFetching || !prepareQuery.isSuccess)
   const prepareErrors = response?.errors.filter((error) => error.code !== 'override_incompatible') ?? []
   const isPanelReady = overrideIncompatible || prepareQuery.isError || prepareQuery.isSuccess
   const resolvedPage = table?.page ?? { index: pageIndex, size: pageSize }
@@ -194,7 +186,7 @@ export function DataFrameAssetPanel({
   }, [isPanelReady, onReadyStateChange])
 
   useEffect(() => {
-    if (overrideIncompatible || overrideValidationBlocked || isApplyingPersistedStateRef.current) {
+    if (!canSavePreview || overrideIncompatible || isApplyingPersistedStateRef.current) {
       return
     }
     const nextState = {
@@ -209,7 +201,7 @@ export function DataFrameAssetPanel({
       return
     }
     onPersistedStateChange?.(nextState)
-  }, [asset.override_schema_hash, modifierOverrides, onPersistedStateChange, overrideIncompatible, overrideValidationBlocked, persistedState])
+  }, [asset.override_schema_hash, canSavePreview, modifierOverrides, onPersistedStateChange, overrideIncompatible, persistedState])
 
   function commitPageInput() {
     const parsed = Number(pageInput.trim())
@@ -244,6 +236,11 @@ export function DataFrameAssetPanel({
     setPageInput('1')
   }
 
+  function handleRemoveFilter(column: string) {
+    setPageIndex(0)
+    setFilters((current) => removeFilter(current, column))
+  }
+
   const settingsBody = <>
     <SettingsOverrideActions
       schema={settingsSchema}
@@ -267,7 +264,7 @@ export function DataFrameAssetPanel({
   </>
 
   return (
-    <AssetPanelFrame asset={asset} panelInfo={panelInfo} settingsTitle="Modifier overrides" settingsBody={settingsBody} settingsActive={hasSettingsOverrides} sectionId={sectionId} frameVariant={frameVariant} showExportActions dataFramePreview={table} onDownloadParquet={async () => {
+    <AssetPanelFrame asset={asset} panelInfo={panelInfo} settingsTitle="Modifier overrides" settingsBody={settingsBody} settingsActive={hasSettingsOverrides} sectionId={sectionId} frameVariant={frameVariant} showExportActions dataFramePreview={preparedTable} onDownloadParquet={async () => {
       const blob = await downloadDataFramePreview(prepareNodeId, prepareAssetName, {
         asset_version_id: response?.asset_version_id ?? asset.current_asset_version_id,
         modifier_overrides: response?.resolved_modifiers ?? modifierOverrides,
@@ -280,7 +277,22 @@ export function DataFrameAssetPanel({
         <PrepareErrorsNotice errors={prepareErrors} />
         {prepareQuery.isLoading && !table ? <LoadingPlaceholder message="Preparing table view..." /> : null}
         {prepareQuery.isError ? (
-          <ErrorPlaceholder message={prepareQuery.error instanceof Error ? prepareQuery.error.message : 'Could not prepare the table view.'} />
+          <div className="asset-panel-inline-notice error" role="alert">
+            <p>{prepareQuery.error instanceof Error ? prepareQuery.error.message : 'Could not prepare the table view.'}</p>
+            {previousTable ? <p>Showing the last successful preview. You can edit or clear rules in the column headers.</p> : null}
+            {invalidRequest && !table ? <>
+              {filters.map((filter) => (
+                <button key={filter.column} type="button" className="secondary asset-inline-action" onClick={() => handleRemoveFilter(filter.column)}>
+                  Remove filter on {filter.column}
+                </button>
+              ))}
+              {highlights.map((rule, index) => (
+                <button key={index} type="button" className="secondary asset-inline-action" onClick={() => setHighlights((current) => current.filter((_, i) => i !== index))}>
+                  Remove highlight on {rule.column}
+                </button>
+              ))}
+            </> : null}
+          </div>
         ) : null}
         {table ? (
           <PreparedAssetTableSection
@@ -291,7 +303,7 @@ export function DataFrameAssetPanel({
             activeFilters={resolvedFilters}
             activeHighlights={resolvedHighlights}
             viewerMode={viewerMode}
-            disabled={overrideIncompatible || overrideValidationBlocked || prepareQuery.isFetching}
+            disabled={overrideIncompatible || prepareQuery.isFetching || prepareQuery.isPlaceholderData}
             totalRows={baseRows}
             displayedRows={displayedRows}
             columnCount={columnCount}
@@ -320,10 +332,7 @@ export function DataFrameAssetPanel({
               setPageIndex(0)
               setFilters((current) => upsertFilter(current, filter))
             }}
-            onRemoveFilter={(columnId) => {
-              setPageIndex(0)
-              setFilters((current) => removeFilter(current, columnId))
-            }}
+            onRemoveFilter={handleRemoveFilter}
             onApplyHighlights={(columnId, nextHighlights) => {
               setPageIndex(0)
               setHighlights((current) => replaceHighlightsForColumn(current, columnId, nextHighlights))

@@ -262,11 +262,13 @@ def resolve_filter_entry(
     if not isinstance(pattern, str) or not pattern:
         raise InvalidRequestError(f'Regex filter `{column}` must define a non-empty `pattern`.')
     case_sensitive = bool(entry.get('case_sensitive', False))
-    compiled_pattern = pattern if case_sensitive else f'(?i){pattern}'
+    effective_pattern = pattern if case_sensitive else f'(?i){pattern}'
     try:
-        re.compile(compiled_pattern)
-    except re.error as exc:
-        raise InvalidRequestError(f'Invalid regex for column `{column}`: {exc}.') from exc
+        # Compile with the same engine as the lazy predicate, even when the dataset has no rows.
+        pl.Series(['']).str.contains(effective_pattern)
+    except pl.exceptions.ComputeError as exc:
+        diagnostic = str(exc).partition('\n\nThis error occurred')[0]
+        raise InvalidRequestError(f'Invalid regex for column `{column}`: {diagnostic}') from exc
     return {
         'kind': 'regex',
         'column': column,

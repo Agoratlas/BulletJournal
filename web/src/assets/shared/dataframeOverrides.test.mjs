@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createServer } from 'vite'
 
 let DataFrameAssetPanel
+let ApiError
 let DataFrameCellText
 let ArtifactCard
 let PortLabel
@@ -18,6 +19,7 @@ before(async () => {
   const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false } })
   try {
     ;({ DataFrameAssetPanel } = await server.ssrLoadModule('/src/assets/panels/DataFrameAssetPanel.tsx'))
+    ;({ ApiError } = await server.ssrLoadModule('/src/lib/api.ts'))
     ;({ DataFrameCellText } = await server.ssrLoadModule('/src/assets/shared/table.tsx'))
     ;({ viewportPopoverPlacement } = await server.ssrLoadModule('/src/components/ViewportPopover.tsx'))
     ;({ ArtifactCard } = await server.ssrLoadModule('/src/components/ArtifactCard.tsx'))
@@ -36,20 +38,34 @@ function elements(tree) {
   return [tree, ...elements(tree.props.children)]
 }
 
-function capture(Component, props) {
-  const client = new QueryClient()
+function capture(Component, props, client = new QueryClient()) {
   let tree
   function Wrapper() {
     tree = Component(props)
     return null
   }
-  try {
-    renderToStaticMarkup(React.createElement(QueryClientProvider, { client }, React.createElement(Wrapper)))
-    return tree
-  } finally {
-    client.clear()
-  }
+  renderToStaticMarkup(React.createElement(QueryClientProvider, { client }, React.createElement(Wrapper)))
+  return tree
 }
+
+test('a dashboard offers to remove a saved filter when its first prepare fails', async (t) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } })
+  t.after(() => client.clear())
+  const props = {
+    nodeId: 'notebook',
+    asset: { asset_name: 'table', default_modifiers: {}, modifier_schema: [], current_asset_version_id: 1 },
+    panelInfo: { panelId: 'notebook/table' },
+    persistedState: { modifier_overrides: { filters: [{ kind: 'regex', column: 'country', pattern: '(?!France)' }] }, override_schema_hash: null },
+    prepare: async () => { throw new ApiError('Invalid regex for column `country`', 400) },
+  }
+  capture(DataFrameAssetPanel, props, client)
+  const query = client.getQueryCache().find({ queryKey: ['asset-prepare'], exact: false })
+  await client.prefetchQuery(query.options)
+  const tree = capture(DataFrameAssetPanel, props, client)
+  const alert = elements(tree).find((element) => element.props.role === 'alert')
+  assert.match(renderToStaticMarkup(alert), /Invalid regex for column `country`/)
+  assert.ok(elements(alert).some((element) => element.type === 'button' && element.props.children.join('') === 'Remove filter on country'))
+})
 
 test('DataFrame override menu restores saved lines and supports reset, import, and export', () => {
   for (const publishedDefault of [1, 4]) {

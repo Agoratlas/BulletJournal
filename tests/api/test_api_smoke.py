@@ -482,11 +482,21 @@ def _():
         {'kind': 'value', 'column': 'label', 'value_type': 'text', 'values': ['row_2', 'row_4'], 'include_null': False}
     ]
 
+    for pattern, reason in [('(?!France)', 'look-around'), ('[abc', 'unclosed character class')]:
+        invalid_filter = client.post(
+            '/api/v1/assets/asset_node/table/prepare',
+            json={'modifier_overrides': {'filters': [{'kind': 'regex', 'column': 'label', 'pattern': pattern}]}},
+        )
+        assert invalid_filter.status_code == 400
+        detail = invalid_filter.json()['detail']
+        assert 'Invalid regex for column `label`' in detail
+        assert reason in detail
+
     prepared_regex_filter = client.post(
         '/api/v1/assets/asset_node/table/prepare',
         json={
             'modifier_overrides': {
-                'filters': [{'kind': 'regex', 'column': 'label', 'pattern': '^row_1[0-2]$'}],
+                'filters': [{'kind': 'regex', 'column': 'label', 'pattern': r'^ROW_1\p{Nd}$'}],
             }
         },
     )
