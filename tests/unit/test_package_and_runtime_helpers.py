@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import signal
 import sys
 from collections import deque
 from pathlib import Path
@@ -950,20 +951,36 @@ def test_launch_editor_invokes_marimo_with_expected_command(monkeypatch: pytest.
     assert env['EXTRA_FLAG'] == '1'
 
 
+@pytest.mark.parametrize(
+    ('exit_code', 'stderr_text', 'expected_error'),
+    [
+        (1, '', 'Worker exited with code 1 without producing a valid result file.'),
+        (
+            -signal.SIGKILL,
+            'Loading input data\n',
+            'The notebook worker was killed (SIGKILL). It may have run out of memory.',
+        ),
+    ],
+    ids=['exit-code', 'sigkill-with-log-output'],
+)
 def test_worker_runner_returns_structured_error_when_worker_result_is_missing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit_code: int, stderr_text: str, expected_error: str
 ) -> None:
     class FakeProcess:
-        returncode = 1
+        returncode = exit_code
 
         def poll(self):
-            return 1
+            return self.returncode
 
         def wait(self, timeout=None):
             _ = timeout
             return self.returncode
 
-    monkeypatch.setattr(runner_module.subprocess, 'Popen', lambda *args, **kwargs: FakeProcess())
+    def start_worker(command, *, stdout, stderr, text):
+        stderr.write(stderr_text)
+        return FakeProcess()
+
+    monkeypatch.setattr(runner_module.subprocess, 'Popen', start_worker)
 
     manifest = RunManifest(
         project_root=str(tmp_path),
@@ -979,11 +996,11 @@ def test_worker_runner_returns_structured_error_when_worker_result_is_missing(
     result = runner_module.WorkerRunner().run(manifest, temp_dir=tmp_path)
 
     assert result['status'] == 'error'
-    assert result['error'] == 'Worker exited with code 1 without producing a valid result file.'
+    assert result['error'] == expected_error
     assert result['outputs'] == []
     assert result['stdout'] == ''
-    assert result['stderr'] == ''
-    assert result['returncode'] == 1
+    assert result['stderr'] == stderr_text
+    assert result['returncode'] == exit_code
 
 
 def test_worker_runner_respects_manifest_execution_log_paths(tmp_path: Path) -> None:

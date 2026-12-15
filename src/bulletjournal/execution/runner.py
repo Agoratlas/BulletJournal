@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
 import time
@@ -133,6 +134,8 @@ def _cancelled_payload(
 
 
 def _summarize_worker_failure(*, stdout_path: Path, stderr_path: Path, returncode: int | None) -> str:
+    if returncode == -signal.SIGKILL:
+        return 'The notebook worker was killed (SIGKILL). It may have run out of memory.'
     for text in (_read_log(stderr_path), _read_log(stdout_path)):
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         if lines:
