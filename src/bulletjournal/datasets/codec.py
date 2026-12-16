@@ -110,9 +110,10 @@ def write_dataset(dataset: Dataset, destination: str | Path | BinaryIO) -> None:
             destination,
             version='2.6',
             compression='zstd',
-            use_dictionary=False,
+            compression_level=1,
+            use_dictionary=True,
             write_statistics=True,
-            row_group_size=65536,
+            row_group_size=1_048_576,
             store_schema=True,
         )
     except DatasetValidationError as exc:

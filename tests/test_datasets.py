@@ -481,6 +481,19 @@ def test_write_is_deterministic_and_annotations_affect_payload():
     assert encoded(data) != encoded(data.with_annotations(a=[2]))
 
 
+def test_write_dictionary_encodes_repeated_strings_in_larger_row_groups():
+    row_count = 65_537
+    data = Dataset(pd.DataFrame({'target_id': pd.Series(['node'] * row_count, dtype='string')}))
+    buffer = io.BytesIO()
+    write_dataset(data, buffer)
+
+    metadata = pq.ParquetFile(buffer).metadata
+    assert metadata.num_row_groups == 1
+    column = metadata.row_group(0).column(0)
+    assert column.compression == 'ZSTD'
+    assert 'RLE_DICTIONARY' in column.encodings
+
+
 def test_codec_runs_one_full_validation_per_boundary_and_preserves_type():
     calls = []
 
