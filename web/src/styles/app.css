@@ -936,6 +936,10 @@ button.queue-notebook {
 
 .palette-drag-preview-node.kind-area {
   z-index: 0;
+}
+
+.palette-drag-preview-node.kind-area,
+:where(.palette-drag-preview.kind-pipeline) .palette-drag-preview-node.kind-note {
   display: block;
   border-style: dotted;
   border-color: rgba(82, 120, 104, 0.52);
@@ -2247,13 +2251,13 @@ button.queue-notebook {
   outline: 2px solid var(--accent);
 }
 
-.palette-drag-preview-node.kind-note {
+.palette-drag-preview.kind-note .palette-drag-preview-node {
   border: 0;
   box-shadow: none;
 }
 
 .rf-note-node,
-.palette-drag-preview-node.kind-note {
+.palette-drag-preview.kind-note .palette-drag-preview-node {
   container-type: size;
   --note-fold-width: min(24cqmin, calc(48px * var(--palette-preview-scale, 1)));
   --note-fold-height: calc(var(--note-fold-width) / 3);
@@ -2262,7 +2266,7 @@ button.queue-notebook {
 }
 
 .rf-note-node::before,
-.palette-drag-preview-node.kind-note::before {
+.palette-drag-preview.kind-note .palette-drag-preview-node::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -2273,7 +2277,7 @@ button.queue-notebook {
 }
 
 .rf-note-node::after,
-.palette-drag-preview-node.kind-note::after {
+.palette-drag-preview.kind-note .palette-drag-preview-node::after {
   content: '';
   position: absolute;
   bottom: 0;

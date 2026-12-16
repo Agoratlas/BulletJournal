@@ -63,6 +63,15 @@
       "template_ref": "examples/movie_recommendation"
     },
     {
+      "id": "note",
+      "kind": "note",
+      "title": "Note",
+      "ui": {
+        "color": "yellow",
+        "text": "Use this **Dashboard** block to view all assets ->"
+      }
+    },
+    {
       "id": "analysis_dashboard",
       "kind": "dashboard",
       "title": "Analysis dashboard",
@@ -249,6 +258,13 @@
       "node_id": "movie_recommendation",
       "x": 1680,
       "y": 800
+    },
+    {
+      "node_id": "note",
+      "x": 960,
+      "y": 180,
+      "w": 180,
+      "h": 180
     },
     {
       "node_id": "analysis_dashboard",

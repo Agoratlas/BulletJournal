@@ -2209,6 +2209,7 @@ def test_graph_patch_can_add_pipeline_template(tmp_path) -> None:
     assert {
         'area',
         'analysis_dashboard',
+        'note',
         'movie_dataset_url',
         'ratings_dataset_url',
         'minimum_votes',
@@ -2230,12 +2231,18 @@ def test_graph_patch_can_add_pipeline_template(tmp_path) -> None:
     assert 'minimum_votes.minimum_votes__movie_recommendation.minimum_votes' in edge_ids
     layout_by_node = {entry['node_id']: entry for entry in snapshot['graph']['layout']}
     assert layout_by_node['area']['x'] == 200
-    assert layout_by_node['area']['y'] == 240
+    assert layout_by_node['area']['y'] == 260
     assert (layout_by_node['area']['w'], layout_by_node['area']['h']) == (1660, 880)
     assert layout_by_node['movie_dataset_url']['x'] == 220
-    assert layout_by_node['analysis_dashboard']['y'] == 260
+    assert layout_by_node['analysis_dashboard']['y'] == 280
+    note = next(node for node in snapshot['graph']['nodes'] if node['id'] == 'note')
+    assert note['kind'] == 'note'
+    assert note['ui']['text'] == 'Use this **Dashboard** block to view all assets ->'
+    assert note['ui']['color'] == 'yellow'
     download = layout_by_node['movie_dataset_download']
     dashboard = layout_by_node['analysis_dashboard']
+    note_layout = layout_by_node['note']
+    assert dashboard['x'] - (note_layout['x'] + note_layout['w']) == 20
     assert (download['w'], download['h']) == (360, 221)
     assert (dashboard['w'], dashboard['h']) == (240, 140)
 
@@ -2330,6 +2337,7 @@ def test_graph_patch_accepts_suffixed_pipeline_template(tmp_path) -> None:
         'duration_and_date_analysis_copy',
         'movie_recommendation_copy',
         'analysis_dashboard_copy',
+        'note_copy',
         'area_copy',
     } <= node_ids
 
