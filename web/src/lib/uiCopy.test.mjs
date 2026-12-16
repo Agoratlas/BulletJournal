@@ -47,6 +47,20 @@ test('organizer form omits redundant display notes but retains duplicate-name er
   assert.ok(duplicate.includes('This organizer already has a lane with that name.'))
 })
 
+test('constant creation offers one Dataset option and preserves a locked input type', () => {
+  const props = { datasetTypes: ['Dataset', 'Documents', 'Posts'], onClose() {}, async onSave() {} }
+  const markup = renderToStaticMarkup(React.createElement(dialogs.EditConstantDialog, { ...props, initialDataType: 'Dataset' }))
+  assert.match(markup, /<option value="Dataset" selected="">Dataset<\/option>/)
+  assert.doesNotMatch(markup, /value="(?:Documents|Posts)"/)
+  assert.match(markup, /accept="\.parquet,/)
+
+  const connected = renderToStaticMarkup(React.createElement(dialogs.EditConstantDialog, {
+    ...props, initialDataType: 'Posts', allowTypeChange: false,
+  }))
+  assert.match(connected, /<option value="Posts" selected="">Dataset<\/option>/)
+  assert.doesNotMatch(connected, /value="(?:Dataset|Documents)"/)
+})
+
 test('pipeline preview omits its redundant note and retains suffix guidance', () => {
   const props = { pipelineLabel: 'Example', existingIds: [], templateNodeIds: ['source'], suggestedSuffix: '', requireSuffix: false, onClose() {}, async onCreate() {} }
   const markup = renderToStaticMarkup(React.createElement(dialogs.CreatePipelineDialog, props))

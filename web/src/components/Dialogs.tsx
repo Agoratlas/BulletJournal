@@ -825,6 +825,7 @@ export function EditConstantDialog({ mode = 'create', initialDataType, datasetTy
       ? '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       : '.csv,text/csv'
 
+  const datasetOption = !allowTypeChange && datasetTypes.includes(initialDataType) ? initialDataType : 'Dataset'
   const isDataset = datasetTypes.includes(dataType)
   const usesUpload = dataType === 'file' || dataType === 'pandas.DataFrame' || isDataset
   const percent = uploadProgress?.complete ? 100 : uploadProgress?.total
@@ -893,7 +894,7 @@ export function EditConstantDialog({ mode = 'create', initialDataType, datasetTy
             setValidationError(null)
           }} disabled={busy || !allowTypeChange || retryingUpload}>
             <option value="pandas.DataFrame">DataFrame</option>
-            {datasetTypes.map((type) => <option key={type} value={type}>{type}</option>)}
+            <option value={datasetOption}>{mode === 'edit' ? datasetOption : 'Dataset'}</option>
             <option value="file">file</option>
             <option value="int">int</option>
             <option value="float">float</option>
