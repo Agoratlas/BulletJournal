@@ -561,10 +561,10 @@ def test_example_templates_use_notebook_markdown_as_documentation(monkeypatch: p
 
     templates = {template['ref']: template for template in TemplateService().list_templates()}
 
-    assert templates['examples/movie_dataset_download']['documentation'].startswith('# Download movie dataset')
-    assert 'downloads a CSV file from the provided URL' in templates['examples/movie_dataset_download']['documentation']
-    assert templates['examples/movie_recommendation']['documentation'].startswith('# Movie recommendation')
-    assert 'high-signal recommendations' in templates['examples/movie_recommendation']['documentation']
+    assert templates['examples/movie_dataset_download']['documentation'].startswith('# Download movie data')
+    assert 'movie and audience ratings CSVs' in templates['examples/movie_dataset_download']['documentation']
+    assert templates['examples/movie_recommendation']['documentation'].startswith('# Movie recommendations')
+    assert 'more than one genre' in templates['examples/movie_recommendation']['documentation']
 
 
 def test_template_service_supports_legacy_example_aliases_when_examples_are_active(

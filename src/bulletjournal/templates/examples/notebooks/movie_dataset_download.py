@@ -1,11 +1,9 @@
 import marimo
 
 __generated_with = '0.23.8'
-app = marimo.App(width='medium', app_title='Movie dataset download')
+app = marimo.App(width='medium', app_title='Download movie data')
 
 with app.setup:
-    import time
-
     import marimo as mo
     import pandas as pd
 
@@ -14,78 +12,70 @@ with app.setup:
 
 @app.cell
 def _():
-    mo.md(
-        """
-    # Download movie dataset
+    mo.md("""
+    # Download movie data
 
-    This notebook downloads a CSV file from the provided URL and publishes it as a reusable movie dataset artifact.
-    """
-    )
+    Download the movie and audience ratings CSVs. The preparation notebooks assign types and annotations.
+
+    **Inputs:** `movies_url` and `ratings_url`, the two CSV URLs.
+
+    **Outputs:** `movies` and `ratings`, two pandas DataFrames.
+    """)
     return
 
 
 @app.cell
 def _():
-    movie_csv_url = artifacts.pull(
-        name='url',
+    movies_url = artifacts.pull(
+        name='movies_url',
         data_type=str,
         description='URL pointing to the movie dataset in CSV format.',
     )
-    return (movie_csv_url,)
+    ratings_url = artifacts.pull(
+        name='ratings_url',
+        data_type=str,
+        description='URL pointing to the ratings dataset in CSV format.',
+    )
+    return movies_url, ratings_url
 
 
 @app.cell
-def _(movie_csv_url):
-    t0 = time.perf_counter()
-    movie_df = pd.read_csv(movie_csv_url)
-    t1 = time.perf_counter()
-    return movie_df, t0, t1
+def _(movies_url, ratings_url):
+    movie_df = pd.read_csv(movies_url)
+    ratings_df = pd.read_csv(ratings_url)
+    return movie_df, ratings_df
 
 
 @app.cell
-def _(movie_df):
+def _(movie_df, movies_url, ratings_df, ratings_url):
     artifacts.push(
         movie_df,
         name='movies',
         data_type=pd.DataFrame,
-        description='Movie dataset loaded from the provided URL.',
+        description='Raw movie table.',
     )
-    return
-
-
-@app.cell
-def _(movie_csv_url, movie_df, t0, t1):
-    memory_usage_mb = movie_df.memory_usage(deep=True).sum() / 1_000_000
-    non_empty_values = int(movie_df.count().sum())
-    empty_values = movie_df.size - non_empty_values
+    artifacts.push(ratings_df, name='ratings', data_type=pd.DataFrame, description='Raw audience ratings table.')
     md_summary = assets.Markdown(
         f"""## Download
-- **Source:** [Dataset URL]({movie_csv_url})
-  - Loaded into a `pandas.DataFrame` and published downstream as the `movies` artifact
+
+- **Movie source:** [Movies CSV]({movies_url})
+- **Ratings source:** [Ratings CSV]({ratings_url})
 - **Status:** <span style="color:#3aa85b">**Download complete**</span>
-- **Elapsed time:** {t1 - t0:.2f} seconds
 
 ---
 
-## Dataset at a glance
+## Movie data at a glance
 
-| Metric | Value |
-| --- | ---: |
-| Rows | {movie_df.shape[0]} |
-| Columns | {movie_df.shape[1]} |
-| DataFrame memory usage | {memory_usage_mb:.1f} MB |
-| Non-empty values | {non_empty_values:,} |
-| Empty values | {empty_values:,} |
+| Download | Rows | Columns |
+| --- | ---: | ---: |
+| Movies | {len(movie_df):,} | {len(movie_df.columns)} |
+| Audience ratings | {len(ratings_df):,} | {len(ratings_df.columns)} |
+
+Compare these raw artifacts with the prepared Datasets. In the prepared artifact preview,
+open **Dataset annotations** and hover over the IMDb key or runtime column.
 """
     )
-
-    assets.push(md_summary, name='dataset_summary', title='Movie dataset summary')
-    return
-
-
-@app.cell
-def _(movie_df):
-    assets.push(assets.DataFrame(movie_df), name='movie_dataset', title='Movie dataset')
+    assets.push(md_summary, name='dataset_summary', title='Movie data downloads')
     return
 
 

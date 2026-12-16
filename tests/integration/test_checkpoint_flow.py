@@ -397,10 +397,10 @@ def test_automatic_checkpoint_for_pipeline_template_includes_materialized_notebo
     reopened_snapshot = reopened_client.get('/api/v1/project/snapshot').json()
 
     notebook_ids = {
-        'advanced_rating_analysis',
         'duration_and_date_analysis',
         'movie_dataset_download',
-        'movie_genre_analysis',
+        'prepare_movie_dataset',
+        'prepare_ratings_dataset',
         'movie_recommendation',
     }
     restored_node_ids = {node['id'] for node in reopened_snapshot['graph']['nodes']}

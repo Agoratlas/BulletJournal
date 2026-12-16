@@ -538,15 +538,16 @@ export function highlightsFromValue(value: unknown): AssetHighlight[] | null {
       return []
     }
     const record = entry as Record<string, unknown>
+    const scope = record.highlight_scope === undefined ? 'cell' : record.highlight_scope
     if (
       typeof record.highlight_color !== 'string'
       || !/^#[0-9a-f]{6}$/i.test(record.highlight_color)
-      || (record.highlight_scope !== 'cell' && record.highlight_scope !== 'row')
+      || (scope !== 'cell' && scope !== 'row')
     ) {
       return []
     }
     const [filter] = filtersFromValue([record]) ?? []
-    return filter ? [{ ...filter, highlight_color: record.highlight_color, highlight_scope: record.highlight_scope }] : []
+    return filter ? [{ ...filter, highlight_color: record.highlight_color, highlight_scope: scope }] : []
   })
 }
 
@@ -671,7 +672,10 @@ export function buildModifierOverridesRecord(
   defaultModifiers: Record<string, unknown>,
 ): Record<string, unknown> {
   const nextEntries = Object.entries(currentModifiers)
-    .map(([key, value]) => [key, diffModifierValue(value, defaultModifiers[key])])
+    .map(([key, value]) => {
+      const defaultValue = key === 'highlights' ? highlightsFromValue(defaultModifiers[key]) ?? [] : defaultModifiers[key]
+      return [key, diffModifierValue(value, defaultValue)]
+    })
     .filter((entry): entry is [string, unknown] => entry[1] !== undefined)
   return Object.fromEntries(nextEntries)
 }

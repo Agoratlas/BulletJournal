@@ -341,29 +341,6 @@ export function PieChartAssetPanel({
         </label>
 
         <label className="asset-dataviz-field">
-          <span className={modifierFieldLabelClassName(chartOverrides.baseAngle !== chartOverrideDefaults.baseAngle)}>{modifierTitle(asset.modifier_schema, 'base_angle', 'Base angle')}</span>
-          <div className="asset-dataviz-slider-field">
-            <input
-              type="range"
-              min={0}
-              max={360}
-              value={chartOverrides.baseAngle}
-              onChange={(event) => setChartOverrides((current) => ({ ...current, baseAngle: Number(event.target.value) }))}
-            />
-            <strong>{chartOverrides.baseAngle}°</strong>
-          </div>
-        </label>
-
-        <label className="asset-dataviz-checkbox-field">
-          <input
-            type="checkbox"
-            checked={chartOverrides.clockwiseOrder}
-            onChange={(event) => setChartOverrides((current) => ({ ...current, clockwiseOrder: event.target.checked }))}
-          />
-          <span className={modifierFieldLabelClassName(chartOverrides.clockwiseOrder !== chartOverrideDefaults.clockwiseOrder)}>{modifierTitle(asset.modifier_schema, 'clockwise_order', 'Clockwise order')}</span>
-        </label>
-
-        <label className="asset-dataviz-field">
           <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.labelPosition, chartOverrideDefaults.labelPosition))}>{modifierTitle(asset.modifier_schema, 'label_position', 'Label position')}</span>
           <div className="asset-dataviz-slider-field">
             <input
@@ -409,6 +386,15 @@ export function PieChartAssetPanel({
           />
         </label>
 
+        <label className="asset-dataviz-checkbox-field">
+          <input
+            type="checkbox"
+            checked={chartOverrides.showPercentages}
+            onChange={(event) => setChartOverrides((current) => ({ ...current, showPercentages: event.target.checked }))}
+          />
+          <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.showPercentages, chartOverrideDefaults.showPercentages))}>{modifierTitle(asset.modifier_schema, 'show_percentages', 'Show percentages')}</span>
+        </label>
+
         <label className="asset-dataviz-field">
           <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.mergeThreshold, chartOverrideDefaults.mergeThreshold))}>{modifierTitle(asset.modifier_schema, 'merge_threshold', 'Merge threshold')}</span>
           <div className="asset-dataviz-slider-field">
@@ -421,18 +407,6 @@ export function PieChartAssetPanel({
             />
             <strong>{pieChartSliderPercentage(chartOverrides.mergeThreshold, chartOverrideDefaults.mergeThreshold, 0)}%</strong>
           </div>
-        </label>
-
-        <label className="asset-dataviz-field">
-          <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.borderThickness, chartOverrideDefaults.borderThickness))}>{modifierTitle(asset.modifier_schema, 'border_thickness', 'Border thickness')}</span>
-          <DeferredModifierInput
-            displayValue={chartOverrides.borderThickness}
-            inputMode="decimal"
-            isValid={(value) => optionalNumberFromInput(value) !== undefined}
-            fallbackValue={chartOverrideDefaults.borderThickness}
-            onValidChange={(nextValue) => setChartOverrides((current) => ({ ...current, borderThickness: nextValue }))}
-            onCommit={(nextValue) => setChartOverrides((current) => ({ ...current, borderThickness: nextValue }))}
-          />
         </label>
 
         <label className="asset-dataviz-field">
@@ -455,13 +429,39 @@ export function PieChartAssetPanel({
           <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.showMergedCategory, chartOverrideDefaults.showMergedCategory))}>{modifierTitle(asset.modifier_schema, 'show_merged_category', 'Merged category visibility')}</span>
         </label>
 
+        <label className="asset-dataviz-field">
+          <span className={modifierFieldLabelClassName(chartOverrides.baseAngle !== chartOverrideDefaults.baseAngle)}>{modifierTitle(asset.modifier_schema, 'base_angle', 'Base angle')}</span>
+          <div className="asset-dataviz-slider-field">
+            <input
+              type="range"
+              min={0}
+              max={360}
+              value={chartOverrides.baseAngle}
+              onChange={(event) => setChartOverrides((current) => ({ ...current, baseAngle: Number(event.target.value) }))}
+            />
+            <strong>{chartOverrides.baseAngle}°</strong>
+          </div>
+        </label>
+
         <label className="asset-dataviz-checkbox-field">
           <input
             type="checkbox"
-            checked={chartOverrides.showPercentages}
-            onChange={(event) => setChartOverrides((current) => ({ ...current, showPercentages: event.target.checked }))}
+            checked={chartOverrides.clockwiseOrder}
+            onChange={(event) => setChartOverrides((current) => ({ ...current, clockwiseOrder: event.target.checked }))}
           />
-          <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.showPercentages, chartOverrideDefaults.showPercentages))}>{modifierTitle(asset.modifier_schema, 'show_percentages', 'Show percentages')}</span>
+          <span className={modifierFieldLabelClassName(chartOverrides.clockwiseOrder !== chartOverrideDefaults.clockwiseOrder)}>{modifierTitle(asset.modifier_schema, 'clockwise_order', 'Clockwise order')}</span>
+        </label>
+
+        <label className="asset-dataviz-field">
+          <span className={modifierFieldLabelClassName(!valuesEqual(chartOverrides.borderThickness, chartOverrideDefaults.borderThickness))}>{modifierTitle(asset.modifier_schema, 'border_thickness', 'Border thickness')}</span>
+          <DeferredModifierInput
+            displayValue={chartOverrides.borderThickness}
+            inputMode="decimal"
+            isValid={(value) => optionalNumberFromInput(value) !== undefined}
+            fallbackValue={chartOverrideDefaults.borderThickness}
+            onValidChange={(nextValue) => setChartOverrides((current) => ({ ...current, borderThickness: nextValue }))}
+            onCommit={(nextValue) => setChartOverrides((current) => ({ ...current, borderThickness: nextValue }))}
+          />
         </label>
       </PanelSettingsSection>
 

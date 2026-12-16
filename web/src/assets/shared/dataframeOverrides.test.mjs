@@ -103,6 +103,15 @@ test('DataFrame override menu restores saved lines and supports reset, import, a
   }
 })
 
+test('published highlights default to cell scope without becoming dashboard overrides', () => {
+  const rule = { kind: 'range', column: 'avg_vote', upper: 5, highlight_color: '#ef4444' }
+  const defaults = { highlights: [rule] }
+  const table = modifiers.initialTableStateFromModifiers(defaults, {})
+  assert.deepEqual(table.highlights, [{ ...rule, lower: null, value_type: undefined, highlight_scope: 'cell' }])
+  assert.deepEqual(modifiers.buildModifierOverridesRecord({ highlights: table.highlights }, defaults), {})
+  assert.deepEqual(modifiers.buildModifierOverridesRecord({ highlights: [] }, defaults), { highlights: [] })
+})
+
 test('DataFrame artifact previews expose the menu without a persistence callback', (t) => {
   const originalWindow = globalThis.window
   globalThis.window = {}

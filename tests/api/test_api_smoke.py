@@ -1962,8 +1962,8 @@ def test_snapshot_includes_pipeline_templates(tmp_path) -> None:
     assert pipeline['ref'] == 'examples/example_movie_pipeline'
     assert pipeline['definition']['nodes']
     notebook = next(item for item in templates if item['ref'] == 'examples/movie_dataset_download')
-    assert notebook['input_count'] == 1
-    assert notebook['output_count'] == 1
+    assert notebook['input_count'] == 2
+    assert notebook['output_count'] == 2
 
 
 def test_graph_patch_can_add_and_update_organizer_node(tmp_path) -> None:
@@ -2211,27 +2211,32 @@ def test_graph_patch_can_add_pipeline_template(tmp_path) -> None:
         'analysis_dashboard',
         'movie_dataset_url',
         'ratings_dataset_url',
+        'minimum_votes',
         'movie_dataset_download',
+        'prepare_movie_dataset',
+        'prepare_ratings_dataset',
         'duration_and_date_analysis',
-        'advanced_rating_analysis',
-        'movie_genre_analysis',
         'movie_recommendation',
     } <= node_ids
     constant_node = next(node for node in snapshot['graph']['nodes'] if node['id'] == 'movie_dataset_url')
     ratings_node = next(node for node in snapshot['graph']['nodes'] if node['id'] == 'ratings_dataset_url')
-    assert constant_node['interface']['outputs'][0]['name'] == 'url'
+    assert constant_node['interface']['outputs'][0]['name'] == 'movies_url'
     assert ratings_node['interface']['outputs'][0]['name'] == 'ratings_url'
     edge_ids = {edge['id'] for edge in snapshot['graph']['edges']}
-    assert 'movie_dataset_url.url__movie_dataset_download.url' in edge_ids
-    assert 'ratings_dataset_url.ratings_url__advanced_rating_analysis.ratings_url' in edge_ids
+    assert 'movie_dataset_url.movies_url__movie_dataset_download.movies_url' in edge_ids
+    assert 'ratings_dataset_url.ratings_url__movie_dataset_download.ratings_url' in edge_ids
+    assert 'prepare_movie_dataset.movies__movie_recommendation.movies' in edge_ids
+    assert 'prepare_ratings_dataset.ratings__movie_recommendation.ratings' in edge_ids
+    assert 'minimum_votes.minimum_votes__movie_recommendation.minimum_votes' in edge_ids
     layout_by_node = {entry['node_id']: entry for entry in snapshot['graph']['layout']}
     assert layout_by_node['area']['x'] == 200
     assert layout_by_node['area']['y'] == 240
-    assert layout_by_node['movie_dataset_url']['x'] == 280
-    assert layout_by_node['analysis_dashboard']['y'] == 320
+    assert (layout_by_node['area']['w'], layout_by_node['area']['h']) == (1660, 880)
+    assert layout_by_node['movie_dataset_url']['x'] == 220
+    assert layout_by_node['analysis_dashboard']['y'] == 260
     download = layout_by_node['movie_dataset_download']
     dashboard = layout_by_node['analysis_dashboard']
-    assert (download['w'], download['h']) == (360, 181)
+    assert (download['w'], download['h']) == (360, 221)
     assert (dashboard['w'], dashboard['h']) == (240, 140)
 
 
@@ -2318,10 +2323,11 @@ def test_graph_patch_accepts_suffixed_pipeline_template(tmp_path) -> None:
     assert {
         'movie_dataset_url_copy',
         'ratings_dataset_url_copy',
+        'minimum_votes_copy',
         'movie_dataset_download_copy',
+        'prepare_movie_dataset_copy',
+        'prepare_ratings_dataset_copy',
         'duration_and_date_analysis_copy',
-        'advanced_rating_analysis_copy',
-        'movie_genre_analysis_copy',
         'movie_recommendation_copy',
         'analysis_dashboard_copy',
         'area_copy',
@@ -2538,36 +2544,84 @@ def test_example_movie_pipeline_constants_are_ready_and_local_dataset_run_succee
     )
     assert created.status_code == 200
 
-    movie_url = client.get('/api/v1/artifacts/movie_dataset_url/url')
+    movie_url = client.get('/api/v1/artifacts/movie_dataset_url/movies_url')
     ratings_url = client.get('/api/v1/artifacts/ratings_dataset_url/ratings_url')
     assert movie_url.status_code == 200
     assert ratings_url.status_code == 200
     assert movie_url.json()['state'] == 'ready'
     assert ratings_url.json()['state'] == 'ready'
 
-    movies_path = (
-        Path(__file__).resolve().parents[2]
-        / 'src'
-        / 'bulletjournal'
-        / 'templates'
-        / 'examples'
-        / 'movie_dataset'
-        / 'movies.csv'
-    )
+    dataset_dir = Path(__file__).resolve().parents[2] / 'src/bulletjournal/templates/examples/movie_dataset'
+    movies_path = dataset_dir / 'movies.csv'
     updated = client.post('/api/v1/constants/movie_dataset_url/value', json={'value': str(movies_path)})
     assert updated.status_code == 200
-    assert updated.json()['artifact_name'] == 'url'
+    assert updated.json()['artifact_name'] == 'movies_url'
+    assert updated.json()['state'] == 'ready'
+    updated = client.post(
+        '/api/v1/constants/ratings_dataset_url/value', json={'value': str(dataset_dir / 'ratings.csv')}
+    )
+    assert updated.status_code == 200
+    assert updated.json()['artifact_name'] == 'ratings_url'
     assert updated.json()['state'] == 'ready'
 
-    run = client.post('/api/v1/nodes/movie_dataset_download/run', json={'mode': 'run_stale'})
-    assert run.status_code == 200
+    run = client.post('/api/v1/runs/run-all', json={'mode': 'run_stale'})
+    assert run.status_code == 200, run.text
     assert run.json()['status'] == 'running'
-    wait_for_run_status(client, run.json()['run_id'], 'succeeded')
+    wait_for_run_status(client, run.json()['run_id'], 'succeeded', timeout=30)
 
-    dataframe = client.get('/api/v1/artifacts/movie_dataset_download/movies')
-    assert dataframe.status_code == 200
-    assert dataframe.json()['preview']['rows'] > 1000
-    assert 'title' in dataframe.json()['preview']['column_names']
+    for node_id, name in (('prepare_movie_dataset', 'movies'), ('prepare_ratings_dataset', 'ratings')):
+        raw = client.get(f'/api/v1/artifacts/movie_dataset_download/{name}').json()
+        prepared = client.get(f'/api/v1/artifacts/{node_id}/{name}').json()
+        assert raw['data_type'] == 'pandas.DataFrame'
+        assert prepared['data_type'] == 'Dataset'
+        assert prepared['preview']['rows'] == raw['preview']['rows'] > 1000
+        description = prepared['preview']['description']
+        assert description['primary_key'] == 'imdb_title_id'
+        assert description['columns']['imdb_title_id']['annotations']['domain'] == 'imdb:title'
+        assert description['annotations']['row_description']
+        if name == 'movies':
+            columns = description['columns']
+            assert columns['genre']['dtype'] == {'kind': 'list', 'item': 'str', 'nullable_items': False}
+            assert columns['date_published']['dtype'] == 'datetime'
+            assert columns['duration']['annotations']['unit'] == 'minutes'
+        else:
+            assert description['columns']['females_allages_votes']['dtype'] == 'int'
+
+    for node_id, asset_name, request_body in (
+        ('duration_and_date_analysis', 'duration_hist', {}),
+        (
+            'duration_and_date_analysis',
+            'publication_hist',
+            {'panel_context': {'collection_child_name': 'short_movies'}},
+        ),
+        ('movie_recommendation', 'male_female_scatter', {}),
+        ('movie_recommendation', 'best_movie_genres', {}),
+    ):
+        asset = client.post(f'/api/v1/assets/{node_id}/{asset_name}/prepare', json=request_body)
+        assert asset.status_code == 200, asset.text
+
+    for vote, color in ((5.0, '#ef4444'), (5.5, '#f97316'), (6.0, '#eab308'), (6.5, '#eab308'), (7.0, '#22c55e')):
+        prepared_table = client.post(
+            '/api/v1/assets/prepare_movie_dataset/movie_dataset/prepare',
+            json={
+                'modifier_overrides': {
+                    'filters': [{'kind': 'value', 'column': 'avg_vote', 'values': [vote]}],
+                    'page': {'index': 0, 'size': 10},
+                }
+            },
+        )
+        assert prepared_table.status_code == 200, prepared_table.text
+        assert prepared_table.json()['payloads']['table']['cell_highlights'] == [
+            {'row': row, 'column': 'avg_vote', 'color': color} for row in range(10)
+        ]
+
+    updated = client.post('/api/v1/constants/minimum_votes/value', json={'value': 1_000})
+    assert updated.status_code == 200
+    assert client.get('/api/v1/artifacts/prepare_movie_dataset/movies').json()['state'] == 'ready'
+    assert client.get('/api/v1/artifacts/prepare_ratings_dataset/ratings').json()['state'] == 'ready'
+    run = client.post('/api/v1/nodes/movie_recommendation/run', json={'mode': 'run_stale'})
+    assert run.status_code == 200, run.text
+    wait_for_run_status(client, run.json()['run_id'], 'succeeded')
 
 
 def test_uploaded_dataframe_constant_supports_semicolon_separator(tmp_path) -> None:

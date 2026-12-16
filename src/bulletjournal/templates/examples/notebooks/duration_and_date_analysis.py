@@ -7,46 +7,51 @@ with app.setup:
     import marimo as mo
     import pandas as pd
 
+    from bulletjournal.datasets import Dataset
     from bulletjournal.runtime import artifacts, assets
 
 
 @app.cell
 def _():
-    mo.md(
-        """
+    mo.md("""
     # Movie duration and release date analysis
 
     This notebook analyzes the movie dataset and produces visualizations for
     runtimes, release dates, yearly trends, and long-form outliers.
-    """
-    )
+
+    **Input:** `movies`, the prepared movie Dataset.
+
+    **Outputs:** Runtime and release-date charts for the analysis dashboard.
+    """)
     return
 
 
 @app.cell
 def _():
-    movies_df = artifacts.pull(
+    movies = artifacts.pull(
         name='movies',
-        data_type=pd.DataFrame,
+        data_type=Dataset,
         description='Movie dataset.',
     )
-    return (movies_df,)
+    movies_df = movies.df
+    runtime_unit = movies.columns['duration'].annotations['unit']
+    return movies_df, runtime_unit
 
 
 @app.cell
-def _(movies_df):
-    short_movies_df = movies_df[movies_df['duration'] < 180].copy()
-    short_movies_df['language_group'] = (
-        short_movies_df['language']
-        .str.contains('English', regex=False, na=False)
-        .map({True: 'English', False: 'Non-English'})
+def _(movies_df, runtime_unit):
+    short_movies_df = movies_df.loc[movies_df['duration'] < 180, ['duration', 'language']].copy()
+    english_listed = short_movies_df.pop('language').map(
+        lambda languages: isinstance(languages, list) and 'English' in languages
     )
+    short_movies_df['language_group'] = english_listed.map({True: 'English', False: 'Non-English'})
     duration_hist = assets.Histogram(
         short_movies_df,
         x='duration',
         group='language_group',
         group_order=['English', 'Non-English'],
         color={'English': '#14b8a6', 'Non-English': '#f59e0b'},
+        x_axis={'label': f'Runtime ({runtime_unit})'},
         highlights=[
             {
                 'kind': 'range',
@@ -87,10 +92,11 @@ def _(movies_df):
 
 @app.cell
 def _(movies_df):
-    movies_df_cleaned_date = movies_df[movies_df['date_published'].str.match(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')].copy()
-    movies_df_cleaned_date['date_published'] = pd.to_datetime(movies_df_cleaned_date['date_published'])
-    movies_df_cleaned_date = movies_df_cleaned_date[movies_df_cleaned_date['date_published'] >= '1980-01-01']
-    movies_df_cleaned_date = movies_df_cleaned_date[movies_df_cleaned_date['date_published'] < '2021-01-01']
+    dates = movies_df['date_published']
+    movies_df_cleaned_date = movies_df.loc[
+        (dates >= pd.Timestamp('1980-01-01', tz='UTC')) & (dates < pd.Timestamp('2021-01-01', tz='UTC')),
+        ['date_published', 'duration'],
+    ]
     return (movies_df_cleaned_date,)
 
 
@@ -134,7 +140,7 @@ def _(movies_df_cleaned_date):
 @app.cell
 def _(movies_df):
     year_duration_bars = assets.BarChart(
-        movies_df,
+        movies_df[['year', 'duration']],
         category='year',
         category_order='category_asc',
         value='duration',
@@ -147,13 +153,13 @@ def _(movies_df):
 
 @app.cell
 def _(movies_df):
-    long_movies_df = movies_df[movies_df['duration'] > 180].copy()
+    long_movies_df = movies_df.loc[
+        movies_df['duration'] > 180, ['year', 'duration', 'title', 'country', 'avg_vote']
+    ].copy()
 
-    top_countries = long_movies_df['country'].value_counts().nlargest(10).index
-    long_movies_df['country_tag'] = long_movies_df['country'].where(
-        long_movies_df['country'].isin(top_countries),
-        'Other',
-    )
+    countries = long_movies_df.pop('country').map(', '.join, na_action='ignore')
+    top_countries = countries.value_counts().nlargest(10).index
+    long_movies_df['country_tag'] = countries.where(countries.isin(top_countries), 'Other')
 
     year_duration_scatter = assets.ScatterPlot(
         long_movies_df,

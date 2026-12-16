@@ -11,8 +11,6 @@ HIDDEN_BUILTIN_NOTEBOOK_TEMPLATES = {'empty_notebook', 'test_starter_notebook', 
 LEGACY_EXAMPLE_NOTEBOOK_REFS = {
     'movie_dataset_download': ('builtin/movie_dataset_download', 'builtin/example_1'),
     'duration_and_date_analysis': ('builtin/duration_and_date_analysis', 'builtin/example_2'),
-    'advanced_rating_analysis': ('builtin/advanced_rating_analysis', 'builtin/example_3'),
-    'movie_genre_analysis': ('builtin/movie_genre_analysis',),
     'movie_recommendation': ('builtin/movie_recommendation', 'builtin/example_4'),
 }
 LEGACY_EXAMPLE_PIPELINE_REFS = {
