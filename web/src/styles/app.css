@@ -1500,6 +1500,10 @@ button.queue-notebook {
   border-radius: 0;
 }
 
+.graph-canvas-shell:focus {
+  outline: none;
+}
+
 .graph-canvas-shell .react-flow {
   width: 100%;
   height: 100%;
