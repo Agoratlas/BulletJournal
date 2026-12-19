@@ -65,12 +65,12 @@ def _(raw_movies):
         frame,
         primary_key='imdb_title_id',
         columns={
-            'imdb_title_id': Column(str, annotations={'domain': 'imdb:title'}),
+            'imdb_title_id': Column(str, annotations={'metadata': {'domain': 'imdb:title'}}),
             'date_published': Column(datetime),
-            'duration': Column(int, annotations={'unit': 'minutes'}),
+            'duration': Column(int, annotations={'metadata': {'unit': 'minutes'}}),
             **{name: Column(list[str]) for name in list_columns},
         },
-        annotations={'row_description': 'One row per IMDb movie title.'},
+        annotations={'metadata': {'row_description': 'One row per IMDb movie title.'}},
     )
     return (movies,)
 

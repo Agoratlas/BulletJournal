@@ -1,11 +1,13 @@
 """Installed, canonical dataset type discovery without notebook execution."""
 
 import warnings
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from importlib import metadata
 from threading import RLock
+from types import MappingProxyType
 
+from .annotations import AnnotationValue
 from .errors import DatasetValidationError
 from .model import Dataset, Schema, check_key, check_refinement, freeze_columns, get_dataset_ancestors
 
@@ -19,12 +21,19 @@ _lock = RLock()
 class AnnotationRules:
     """Provider checks for every dataset, including a plain Dataset.
 
-    Listed dataset annotations bind physical names and clear on column removal.
+    Dataset keys in column_bindings bind physical names and clear on column removal.
     """
 
     validate_description: Callable[[Dataset], None]
     validate_values: Callable[[Dataset], None]
     column_bindings: tuple[str, ...] = ()
+    dataset_annotations: Mapping[str, object] = field(default_factory=dict)
+    column_annotations: Mapping[str, type[AnnotationValue]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        object.__setattr__(self, 'column_bindings', tuple(self.column_bindings))
+        object.__setattr__(self, 'dataset_annotations', MappingProxyType(dict(self.dataset_annotations)))
+        object.__setattr__(self, 'column_annotations', MappingProxyType(dict(self.column_annotations)))
 
 
 _rules: dict[str, AnnotationRules] = {}
@@ -32,8 +41,27 @@ _rules: dict[str, AnnotationRules] = {}
 
 def register_annotation_rules(provider: str, rules: AnnotationRules) -> None:
     with _lock:
-        if _rules.setdefault(provider, rules) != rules:
+        if provider in _rules and _rules[provider] != rules:
             raise DatasetValidationError(f'Conflicting annotation rules for {provider}', code='registry')
+        for scope in ('dataset', 'column'):
+            known = annotation_types(scope, discover=False)
+            for key, kind in getattr(rules, f'{scope}_annotations').items():
+                if not isinstance(key, str) or not key.strip() or key == 'metadata':
+                    raise DatasetValidationError(f'Invalid {scope} annotation key {key!r}', code='registry')
+                if key in known and known[key] != kind:
+                    raise DatasetValidationError(f'Conflicting {scope} annotation {key!r}', code='registry')
+                if scope == 'column' and not (
+                    isinstance(kind, type) and issubclass(kind, AnnotationValue) and kind.key == key
+                ):
+                    raise DatasetValidationError(f'Expected AnnotationValue with key {key!r}', code='registry')
+        _rules[provider] = rules
+
+
+def annotation_types(scope: str, *, discover: bool = True):
+    if discover:
+        discover_dataset_types()
+    with _lock:
+        return {k: v for rules in _rules.values() for k, v in getattr(rules, f'{scope}_annotations').items()}
 
 
 def annotation_rules():
@@ -82,6 +110,8 @@ def discover_dataset_types() -> dict[str, type[Dataset]]:
             ):
                 try:
                     classes = tuple(entry.load()())
+                except DatasetValidationError:
+                    raise
                 except Exception as exc:
                     warnings.warn(
                         f'Unable to discover dataset provider {entry.name}: {exc}. Install or repair its dependencies.',
@@ -114,9 +144,11 @@ def get_dataset_type(name: str) -> type[Dataset]:
 
 
 __all__ = [
+    'AnnotationRules',
     'discover_dataset_types',
     'get_dataset_ancestors',
     'get_dataset_type',
     'get_dataset_types',
+    'register_annotation_rules',
     'register_dataset_type',
 ]

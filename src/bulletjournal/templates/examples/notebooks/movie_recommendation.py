@@ -101,8 +101,8 @@ def _(movies, ratings):
     if (
         movie_key is None
         or ratings_key is None
-        or movies.columns[movie_key].annotations.get('domain') != 'imdb:title'
-        or ratings.columns[ratings_key].annotations.get('domain') != 'imdb:title'
+        or movies.columns[movie_key].annotations.get('metadata', {}).get('domain') != 'imdb:title'
+        or ratings.columns[ratings_key].annotations.get('metadata', {}).get('domain') != 'imdb:title'
     ):
         raise ValueError('Movies and ratings must both use an IMDb title primary key.')
 

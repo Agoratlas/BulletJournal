@@ -141,5 +141,5 @@ def test_typed_dataset_example_preserves_the_effective_description_when_filterin
     retained.validate()
     assert retained.df['reading_id'].tolist() == ['a', 'c']
     assert retained.primary_key == 'reading_id'
-    assert retained.columns['value'].annotations['unit'] == 'example units'
-    assert retained.annotations['row_label']['plural'] == 'readings'
+    assert retained.columns['value'].annotations['metadata']['unit'] == 'example units'
+    assert retained.annotations['metadata']['row_label']['plural'] == 'readings'

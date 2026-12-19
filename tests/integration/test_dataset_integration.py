@@ -5,6 +5,7 @@ import io
 import json
 import sys
 from types import ModuleType, SimpleNamespace
+from uuid import UUID, uuid4
 
 import pandas as pd
 import pyarrow.parquet as pq
@@ -15,7 +16,18 @@ from fastapi.testclient import TestClient
 from bulletjournal.api.app import create_app
 from bulletjournal.api.routes.artifacts import router as artifacts_router
 from bulletjournal.api.routes.project import router
-from bulletjournal.datasets import Column, Dataset, DatasetValidationError, Schema, register_dataset_type, write_dataset
+from bulletjournal.datasets import (
+    AnnotationRules,
+    AnnotationValue,
+    Column,
+    Dataset,
+    DatasetValidationError,
+    Schema,
+    register_annotation_rules,
+    register_dataset_type,
+    registry,
+    write_dataset,
+)
 from bulletjournal.datasets.codec import METADATA_KEY
 from bulletjournal.domain.enums import ArtifactRole, LineageMode, NodeKind
 from bulletjournal.domain.models import Edge, GraphData, Node, NotebookInterface, Port
@@ -48,6 +60,12 @@ class IntegrationUsers(IntegrationDocuments):
     schema = Schema(columns={'user_id': Column(str, required=True)}, primary_key='user_id')
 
 
+class IntegrationMeasure(AnnotationValue):
+    key = 'integration_measure'
+    unit: str
+    inputs: tuple[str, ...]
+
+
 @register_dataset_type
 class IntegrationRecords(Dataset):
     schema = Schema(
@@ -55,7 +73,7 @@ class IntegrationRecords(Dataset):
             'record_id': Column(str, required=True, nullable=False),
             'owner_id': Column(str),
             'reading_count': Column(
-                int, annotations={'metric': {'singular': 'reading', 'plural': 'readings', 'unit': 'readings'}}
+                int, annotations=[IntegrationMeasure(unit='readings', inputs=('record_id', 'owner_id'))]
             ),
             'text': Column(str),
         },
@@ -111,7 +129,7 @@ def test_constant_upload_preserves_unicode_filename_and_accepts_legacy_header(co
 
 def test_dataset_constant_upload_preserves_concrete_type_metadata_and_bytes(constant_client):
     client = constant_client('Dataset')
-    dataset = IntegrationPosts(_posts().df, annotations={'label': 'Été 日本語'})
+    dataset = IntegrationPosts(_posts().df, annotations={'metadata': {'label': 'Été 日本語'}})
     encoded = io.BytesIO()
     write_dataset(dataset, encoded)
     table = pq.read_table(io.BytesIO(encoded.getvalue()))
@@ -210,7 +228,17 @@ def test_dataset_compatibility_and_catalog():
     assert entry['compatibility']['IntegrationDocuments'] == 'guaranteed'
 
 
-def test_registered_dataset_preserves_explicit_domains_without_optional_text():
+def test_registered_dataset_preserves_typed_annotations_and_json_preview(monkeypatch):
+    monkeypatch.setattr(registry, '_rules', dict(registry._rules))
+    register_annotation_rules(
+        'integration',
+        AnnotationRules(
+            dataset_annotations={'integration_id': UUID},
+            column_annotations={'integration_measure': IntegrationMeasure},
+            validate_description=lambda dataset: None,
+            validate_values=lambda dataset: None,
+        ),
+    )
     assert any(entry['id'] == 'Dataset' for entry in type_catalog())
     assert any(entry['id'] == 'IntegrationRecords' for entry in type_catalog())
     frame = pd.DataFrame(
@@ -220,21 +248,32 @@ def test_registered_dataset_preserves_explicit_domains_without_optional_text():
             'reading_count': pd.Series([1, 2], dtype='Int64'),
         }
     )
+    identifier = uuid4()
     records = IntegrationRecords(
         frame,
+        annotations={'integration_id': identifier},
         columns={
-            'record_id': IntegrationRecords.schema.columns['record_id'].with_annotations(domain='example:record'),
-            'owner_id': IntegrationRecords.schema.columns['owner_id'].with_annotations(domain='example:owner'),
+            'record_id': IntegrationRecords.schema.columns['record_id'].with_annotations(
+                metadata={'domain': 'example:record'}
+            ),
+            'owner_id': IntegrationRecords.schema.columns['owner_id'].with_annotations(
+                metadata={'domain': 'example:owner'}
+            ),
         },
     )
     assert 'text' not in records.df.columns
     encoded = serialize_value(records, Dataset)
     assert encoded['data_type'] == 'IntegrationRecords'
+    preview = json.loads(json.dumps(encoded['preview'], allow_nan=False))['description']
+    stored = pq.ParquetFile(io.BytesIO(encoded['bytes'])).schema_arrow.metadata[METADATA_KEY]
+    assert preview == json.loads(stored) == records.describe()
+    assert preview['annotations']['integration_id'] == str(identifier)
     restored = deserialize_value(encoded['bytes'], 'IntegrationRecords')
     assert type(restored) is IntegrationRecords
-    assert restored.columns['record_id'].annotations['domain'] == 'example:record'
-    assert restored.columns['owner_id'].annotations['domain'] == 'example:owner'
-    assert restored.columns['reading_count'].annotations['metric']['unit'] == 'readings'
+    assert restored.annotations['integration_id'] == identifier
+    assert restored.columns['record_id'].annotations['metadata']['domain'] == 'example:record'
+    assert restored.columns['owner_id'].annotations['metadata']['domain'] == 'example:owner'
+    assert restored.columns['reading_count'].annotation(IntegrationMeasure).unit == 'readings'
     assert 'text' not in restored.df.columns
     assert type_compatibility('IntegrationRecords', 'Dataset') == 'guaranteed'
 

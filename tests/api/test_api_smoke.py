@@ -2585,13 +2585,13 @@ def test_example_movie_pipeline_constants_are_ready_and_local_dataset_run_succee
         assert prepared['preview']['rows'] == raw['preview']['rows'] > 1000
         description = prepared['preview']['description']
         assert description['primary_key'] == 'imdb_title_id'
-        assert description['columns']['imdb_title_id']['annotations']['domain'] == 'imdb:title'
-        assert description['annotations']['row_description']
+        assert description['columns']['imdb_title_id']['annotations']['metadata']['domain'] == 'imdb:title'
+        assert description['annotations']['metadata']['row_description']
         if name == 'movies':
             columns = description['columns']
             assert columns['genre']['dtype'] == {'kind': 'list', 'item': 'str', 'nullable_items': False}
             assert columns['date_published']['dtype'] == 'datetime'
-            assert columns['duration']['annotations']['unit'] == 'minutes'
+            assert columns['duration']['annotations']['metadata']['unit'] == 'minutes'
         else:
             assert description['columns']['females_allages_votes']['dtype'] == 'int'
 

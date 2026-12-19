@@ -54,8 +54,8 @@ def _(raw_ratings):
     ratings = Dataset(
         frame,
         primary_key='imdb_title_id',
-        columns={'imdb_title_id': Column(str, annotations={'domain': 'imdb:title'})},
-        annotations={'row_description': 'One row per IMDb title, aggregating audience votes.'},
+        columns={'imdb_title_id': Column(str, annotations={'metadata': {'domain': 'imdb:title'}})},
+        annotations={'metadata': {'row_description': 'One row per IMDb title, aggregating audience votes.'}},
     )
     artifacts.push(ratings, name='ratings', data_type=Dataset, description='Typed audience ratings dataset.')
     return

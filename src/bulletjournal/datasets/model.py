@@ -1,17 +1,18 @@
 """Immutable structural descriptions around deliberately mutable DataFrames."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Self
+from typing import Self, TypeVar
 
 import pandas as pd
 
-from .annotations import freeze_annotations, freeze_column_annotations, thaw
+from .annotations import AnnotationValue, annotation_key, freeze_annotations, freeze_column_annotations, thaw
 from .dtypes import LogicalType, infer_dtype, parse_dtype, physical_compatible
 from .errors import DatasetValidationError
 
 INHERIT = object()
+A = TypeVar('A', bound=AnnotationValue)
 
 
 def check_name(name):
@@ -25,7 +26,7 @@ class Column:
     required: bool
     nullable: bool
     unique: bool
-    annotations: Mapping
+    annotations: Mapping[str, object]
     _logical: LogicalType = field(repr=False)
 
     def __init__(self, dtype, *, required=False, nullable=True, unique=False, annotations=None):
@@ -44,13 +45,20 @@ class Column:
         ):
             object.__setattr__(self, name, value)
 
+    def annotation(self, annotation: type[A]) -> A:
+        """Return the requested typed annotation, raising when absent."""
+        value = self.annotations.get(annotation_key(annotation))
+        if not isinstance(value, annotation):
+            raise DatasetValidationError(f'Missing {annotation.__name__} annotation', code='annotation')
+        return value
+
     def with_annotations(self, **updates) -> 'Column':
         return Column(
             self.dtype,
             required=self.required,
             nullable=self.nullable,
             unique=self.unique,
-            annotations={**thaw(self.annotations), **updates},
+            annotations={**self.annotations, **updates},
         )
 
     def describe(self) -> dict[str, object]:
@@ -112,7 +120,7 @@ class Schema:
             check_name(primary_key)
         object.__setattr__(self, 'columns', columns)
         object.__setattr__(self, 'primary_key', primary_key)
-        object.__setattr__(self, 'annotations', freeze_annotations(annotations))
+        object.__setattr__(self, 'annotations', freeze_annotations(annotations, schema=True))
 
 
 def get_dataset_ancestors(cls: type['Dataset']) -> tuple[type['Dataset'], ...]:
@@ -144,7 +152,7 @@ class Dataset:
         cls.schema = Schema(
             columns=columns,
             primary_key=key,
-            annotations={**thaw(inherited.annotations), **thaw(local.annotations)},
+            annotations={**inherited.annotations, **local.annotations},
         )
 
     def __init__(self, df: pd.DataFrame, *, columns=None, primary_key=INHERIT, annotations=None):
@@ -179,7 +187,7 @@ class Dataset:
         self._df = df
         self._columns = freeze_columns(effective)
         self._primary_key = key
-        self._annotations = freeze_annotations({**thaw(schema.annotations), **thaw(freeze_annotations(annotations))})
+        self._annotations = freeze_annotations(annotations, defaults=schema.annotations)
         Dataset._validate_description(self)
 
     @property
@@ -197,6 +205,30 @@ class Dataset:
     @property
     def annotations(self) -> Mapping[str, object]:
         return self._annotations
+
+    def search_columns(self, *, annotation: type[A], where: Callable[[A], bool] | None = None) -> list[str]:
+        """Find matching physical names in frame order."""
+        key = annotation_key(annotation)
+        Dataset._check_described_columns(self)
+        matches = []
+        for name in self.df.columns:
+            value = self.columns[name].annotations.get(key)
+            if isinstance(value, annotation) and (where is None or where(value)):
+                matches.append(name)
+        return matches
+
+    def require_column(
+        self, *, annotation: type[A], where: Callable[[A], bool] | None = None, column: str | None = None
+    ) -> str:
+        """Require an explicit matching name or exactly one candidate."""
+        matches = self.search_columns(annotation=annotation, where=where)
+        if column is None and len(matches) == 1:
+            return matches[0]
+        if column is not None and column in matches:
+            return column
+        raise DatasetValidationError(
+            f'Expected one {annotation.__name__} column, choice={column!r}, matches={matches!r}', code='annotation'
+        )
 
     @staticmethod
     def _check_frame_names(df):
@@ -223,10 +255,18 @@ class Dataset:
                 raise DatasetValidationError('Described column is absent; use with_df', column=name, code='description')
 
     def _validate_description(self):
-        from .registry import annotation_rules
+        from .registry import annotation_rules, annotation_types
 
         Dataset._check_described_columns(self)
+        types = annotation_types('column')
         for name, column in self.columns.items():
+            for key, value in column.annotations.items():
+                if key != 'metadata' and types.get(key) is not type(value):
+                    raise DatasetValidationError(
+                        f'annotations.{key}: unregistered column annotation type; install its provider',
+                        code='annotation',
+                        column=name,
+                    )
             if not physical_compatible(column._logical, self.df[name].dtype):
                 raise DatasetValidationError(
                     f'Physical dtype {self.df[name].dtype} does not satisfy {column._logical.describe()}',
@@ -258,7 +298,7 @@ class Dataset:
         if not isinstance(frame, pd.DataFrame):
             raise DatasetValidationError('df must be a pandas DataFrame', code='shape')
         retained = {name: column for name, column in self.columns.items() if name in frame}
-        annotations = thaw(self.annotations)
+        annotations = dict(self.annotations)
         for rule in annotation_rules():
             for key in rule.column_bindings:
                 name = annotations.get(key)
@@ -276,5 +316,5 @@ class Dataset:
             self.df,
             columns=self.columns,
             primary_key=self.primary_key,
-            annotations={**thaw(self.annotations), **updates},
+            annotations={**self.annotations, **updates},
         )

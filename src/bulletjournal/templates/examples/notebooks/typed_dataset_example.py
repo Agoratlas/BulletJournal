@@ -36,8 +36,8 @@ def _():
     readings = Dataset(
         frame,
         primary_key='reading_id',
-        columns={'value': Column(float, annotations={'unit': 'example units'})},
-        annotations={'row_label': {'singular': 'reading', 'plural': 'readings'}},
+        columns={'value': Column(float, annotations={'metadata': {'unit': 'example units'}})},
+        annotations={'metadata': {'row_label': {'singular': 'reading', 'plural': 'readings'}}},
     )
     retained = readings.with_df(readings.df[readings.df['value'].notna()].copy())
     return (retained,)

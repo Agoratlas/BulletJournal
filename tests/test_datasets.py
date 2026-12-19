@@ -2,16 +2,20 @@
 
 import io
 import json
-from dataclasses import FrozenInstanceError
+from collections.abc import Mapping
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
-from types import SimpleNamespace
+from enum import Enum
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
+from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from pydantic import ValidationError, field_serializer, field_validator, model_serializer, model_validator
 
 from bulletjournal.datasets import (
     AnnotationRules,
@@ -47,6 +51,29 @@ def roundtrip(dataset):
     return read_dataset(buffer)
 
 
+class Measure(AnnotationValue):
+    key = 'measure'
+    label: str
+    inputs: tuple[str, ...] = ()
+
+
+class Marker(AnnotationValue):
+    key = 'marker'
+
+
+def no_checks(dataset):
+    pass
+
+
+RULES = AnnotationRules(
+    dataset_annotations={'identifier': UUID, 'enabled': bool, 'choice': str | None, 'measure': Measure},
+    column_annotations={'measure': Measure, 'marker': Marker},
+    validate_description=no_checks,
+    validate_values=no_checks,
+    column_bindings=('choice',),
+)
+
+
 def test_provider_binding_on_plain_dataset():
     calls = []
 
@@ -59,15 +86,15 @@ def test_provider_binding_on_plain_dataset():
     def values(dataset):
         calls.append('values')
 
-    register_annotation_rules('synthetic', AnnotationRules(description, values, ('choice',)))
+    register_annotation_rules('synthetic', replace(RULES, validate_description=description, validate_values=values))
     frame = pd.DataFrame({'x': [1], 'y': [2]})
-    source = Dataset(frame, annotations={'choice': 'x', 'opaque': 'x'})
+    source = Dataset(frame, annotations={'choice': 'x', 'metadata': {'opaque': 'x'}})
     assert calls == ['description']
     calls.clear()
     loaded = roundtrip(source)
     assert calls == ['description', 'values', 'description', 'values']
     dropped = loaded.with_df(frame[['y']])
-    assert dropped.annotations == {'choice': None, 'opaque': 'x'}
+    assert dropped.annotations == {'choice': None, 'metadata': {'opaque': 'x'}}
     assert roundtrip(dropped).with_df(frame).annotations == dropped.annotations
     assert source.annotations['choice'] == 'x'
     with pytest.raises(DatasetValidationError, match='Invalid choice'):
@@ -104,13 +131,8 @@ def test_publication_rejects_removed_column_and_phantom_metadata():
         read_dataset(payload)
 
 
-class Helper(AnnotationValue):
-    def to_dict(self):
-        return {'label': 'Count', 'details': [1, True, None]}
-
-
 def test_description_is_defensively_copied_and_frozen():
-    annotations = {'nested': {'values': [Helper()]}}
+    annotations = {'metadata': {'values': [{'label': 'Count', 'details': [1, True, None]}]}}
     column = Column(str, annotations=annotations)
     schema = Schema(columns={'text': column}, annotations=annotations)
 
@@ -120,11 +142,13 @@ def test_description_is_defensively_copied_and_frozen():
     FrozenExample.schema = schema
     frame = pd.DataFrame({'text': pd.Series(['hi'], dtype='string')})
     data = FrozenExample(frame, annotations=annotations)
-    annotations['nested']['values'].clear()
+    annotations['metadata']['values'].clear()
     assert data.df is frame
-    assert data.describe()['annotations']['nested']['values'][0]['label'] == 'Count'
+    assert data.describe()['annotations']['metadata']['values'][0]['label'] == 'Count'
     with pytest.raises(TypeError):
-        data.annotations['nested']['x'] = 2
+        data.annotations['metadata']['values'][0]['details'][1] = 2
+    with pytest.raises(TypeError):
+        data.annotations['metadata'] = None
     with pytest.raises(TypeError):
         data.columns['other'] = Column(int)
     with pytest.raises(FrozenInstanceError):
@@ -136,45 +160,308 @@ def test_description_is_defensively_copied_and_frozen():
     assert data.columns['text'].annotations
 
 
-@pytest.mark.parametrize('value', [object(), np.int64(1), float('nan'), float('inf'), {1: 'bad'}])
+@pytest.mark.parametrize('value', [object(), Marker(), np.int64(1), float('nan'), float('inf'), {1: 'bad'}])
 def test_invalid_annotation_reports_path(value):
+    with pytest.raises(DatasetValidationError, match=r'annotations\.metadata\.bad'):
+        Column(str, annotations={'metadata': {'bad': value}})
+
+
+def test_top_level_metadata_array_survives_updates_and_rejects_cycles():
+    frame = pd.DataFrame({'x': [1]})
+    values = [{'one': [1]}]
+    column = Column(int, annotations={'metadata': values})
+    data = Dataset(frame, annotations=column.annotations, columns={'x': column.with_annotations()})
+    restored = roundtrip(data.with_df(frame))
+    assert restored.describe()['annotations']['metadata'] == values
+    assert restored.columns['x'] == column
+    loop = {}
+    loop['self'] = MappingProxyType(loop)
+    with pytest.raises(DatasetValidationError, match='cyclic'):
+        Column(int, annotations={'metadata': loop['self']})
+
+
+def test_nonfinite_scalars_and_mutable_provider_fields_cannot_enter_a_description():
+    class Mutable(AnnotationValue):
+        key = 'mutable'
+        values: tuple[dict[str, int], ...]
+
+    register_annotation_rules(
+        'synthetic', replace(RULES, dataset_annotations={'ratio': float}, column_annotations={'mutable': Mutable})
+    )
+    with pytest.raises(DatasetValidationError, match=r'annotations\.ratio'):
+        Dataset(pd.DataFrame(), annotations={'ratio': float('inf')})
+    with pytest.raises(DatasetValidationError, match=r'annotations\.mutable\.values'):
+        Column(int, annotations=[Mutable(values=({'key': 1},))])
+
+
+def test_unregistered_semantics_need_a_provider_even_on_plain_datasets():
+    with pytest.raises(DatasetValidationError, match=r'annotations\.measure.*provider'):
+        Column(str, annotations={'measure': {'label': 'Size'}})
     with pytest.raises(DatasetValidationError, match=r'annotations\.bad'):
-        Column(str, annotations={'bad': value})
+        Dataset(pd.DataFrame(), annotations={'bad': {}})
+    declaration = Column(int, annotations=[Marker()])
+    with pytest.raises(DatasetValidationError, match=r'x: annotations\.marker.*provider'):
+        Dataset(pd.DataFrame({'x': [1]}), columns={'x': declaration})
+    assert Dataset(pd.DataFrame()).annotations == {}
 
 
-def test_helpers_require_explicit_interface_and_json_result():
-    class Pretender:
-        def to_dict(self):
-            return {}
+def test_discovery_is_deferred_for_typed_declarations_and_scalar_defaults(monkeypatch):
+    monkeypatch.setattr(registry, '_discovered', False)
+    calls = []
 
-    class BadHelper(AnnotationValue):
-        def to_dict(self):
-            return {'nested': Helper()}
+    def discover(**kwargs):
+        calls.append(kwargs)
+        return [SimpleNamespace(name='synthetic', value='provider:load', load=lambda: load)]
 
-    for value in (Pretender(), BadHelper()):
-        with pytest.raises(DatasetValidationError, match=r'annotations\.bad'):
-            Dataset(pd.DataFrame(), annotations={'bad': value})
+    def load():
+        register_annotation_rules('synthetic', RULES)
+        return [Readings]
+
+    monkeypatch.setattr(registry.metadata, 'entry_points', discover)
+    measure = Measure(label='Reading', inputs=('z', 'a'))
+
+    class Readings(Dataset):
+        schema = Schema(
+            columns={'x': Column(int, annotations=[measure, Marker()])},
+            annotations={'measure': measure, 'enabled': True, 'choice': None},
+        )
+
+    assert calls == []
+    assert Readings.schema.columns['x'].annotation(Measure) == measure
+    keyed = Column(int, annotations={'marker': {}, 'measure': {'inputs': ['z', 'a'], 'label': 'Reading'}})
+    assert keyed == Readings.schema.columns['x']
+    identifier = uuid4()
+    readings = Readings(pd.DataFrame({'x': [1]}), annotations={'identifier': str(identifier)})
+    assert readings.annotations == {**Readings.schema.annotations, 'identifier': identifier}
+    description = readings.describe()
+    assert description['annotations']['identifier'] == str(identifier)
+    assert description['annotations']['measure']['inputs'] == ['z', 'a']
+    restored = roundtrip(readings.with_df(readings.df.iloc[:0]))
+    assert type(restored) is Readings
+    assert restored.columns['x'].annotation(Measure) == measure
+    assert restored.annotations == readings.annotations
+    assert calls == [{'group': 'bulletjournal.datasets'}]
+
+
+def test_annotation_rules_are_immutable_idempotent_and_scoped():
+    settings = {'marker': bool}
+    rules = replace(RULES, dataset_annotations=settings)
+    register_annotation_rules('synthetic', rules)
+    settings['marker'] = int
+    register_annotation_rules('synthetic', replace(rules))
+    assert registry.annotation_rules() == (rules,)
+    with pytest.raises(TypeError):
+        rules.dataset_annotations['marker'] = int
+    with pytest.raises(DatasetValidationError, match='Conflicting annotation rules'):
+        register_annotation_rules('synthetic', RULES)
+    with pytest.raises(DatasetValidationError, match='Conflicting dataset annotation'):
+        register_annotation_rules('other', replace(RULES, dataset_annotations={'marker': str}))
+    with pytest.raises(DatasetValidationError, match='Conflicting column annotation'):
+        register_annotation_rules('other', replace(RULES, column_annotations={'marker': Measure}))
+    with pytest.raises(DatasetValidationError, match='Expected AnnotationValue'):
+        register_annotation_rules('other', replace(RULES, column_annotations={'wrong': Marker}))
+    for key in ('metadata', '', ' '):
+        with pytest.raises(DatasetValidationError, match='Invalid'):
+            register_annotation_rules('other', replace(RULES, dataset_annotations={key: str}))
+    assert registry.annotation_rules() == (rules,)
+    data = Dataset(
+        pd.DataFrame({'x': [1]}), annotations={'marker': True}, columns={'x': Column(int, annotations=[Marker()])}
+    )
+    assert roundtrip(data).annotations['marker'] is True
+
+
+@pytest.mark.parametrize('order', [(bool, str), (str, bool)])
+def test_conflicting_annotation_discovery_fails_in_both_orders(monkeypatch, order):
+    def load(provider, kind):
+        register_annotation_rules(provider, replace(RULES, dataset_annotations={'enabled': kind}))
+        return []
+
+    entries = [
+        SimpleNamespace(name=name, value='test:load', load=lambda n=name, t=kind: lambda: load(n, t))
+        for name, kind in zip(('a', 'b'), order, strict=True)
+    ]
+    monkeypatch.setattr(registry, '_discovered', False)
+    monkeypatch.setattr(registry.metadata, 'entry_points', lambda **kwargs: entries)
+    with pytest.raises(DatasetValidationError, match='Conflicting dataset annotation'):
+        get_dataset_types()
+
+
+def test_strict_singleton_declarations_and_keyed_validation():
+    register_annotation_rules('synthetic', RULES)
+    measure = Measure(label='Size')
+    with pytest.raises(ValidationError):
+        measure.label = 'Change'
+    with pytest.raises(ValidationError):
+        Measure(label=1)
+    with pytest.raises(ValidationError):
+        Measure(label='x', extra=True)
+    for annotations in ([measure, measure], [measure, Measure(label='y')]):
+        with pytest.raises(DatasetValidationError, match="duplicate 'measure'"):
+            Column(int, annotations=annotations)
+    for annotations in ([AnnotationValue()], [None], ['measure'], {1: 'invalid'}, {'marker': measure}):
+        with pytest.raises(DatasetValidationError):
+            Column(int, annotations=annotations)
+    for raw in ({'label': 1}, {'label': 'x', 'inptus': []}, [{'label': 'x'}], None):
+        with pytest.raises(DatasetValidationError, match=r'annotations\.measure'):
+            Column(int, annotations={'measure': raw})
+    for key, value in (
+        ('enabled', 'true'),
+        ('enabled', 1),
+        ('identifier', None),
+        ('identifier', 'bad'),
+        ('marker', {}),
+    ):
+        with pytest.raises(DatasetValidationError, match=f'annotations.{key}'):
+            Dataset(pd.DataFrame(), annotations={key: value})
+
+
+def test_typed_declarations_revalidate_unchecked_model_copies():
+    measure = Measure(label='Valid')
+    invalid = measure.model_copy(update={'label': 1})
+    with pytest.raises(DatasetValidationError, match=r'annotations\.measure'):
+        Column(int, annotations=[invalid])
+    register_annotation_rules('synthetic', RULES)
+    for value in (invalid, measure.model_copy(update={'extra': True}), Measure.model_construct()):
+        with pytest.raises(DatasetValidationError, match=r'annotations\.measure'):
+            Column(int, annotations=[value])
+        with pytest.raises(DatasetValidationError, match=r'annotations\.measure'):
+            Dataset(pd.DataFrame(), annotations={'measure': value})
+    valid = measure.model_copy(update={'label': 'Replacement'})
+    assert Column(int, annotations=[valid]).annotation(Measure) == valid
+
+
+def test_column_discovery_requires_an_exact_match_in_physical_order():
+    register_annotation_rules('synthetic', RULES)
+    data = Dataset(
+        pd.DataFrame({'z': [1], 'other': [2], 'a': [3]}),
+        columns={
+            'a': Column(int, annotations=[Measure(label='Time')]),
+            'z': Column(int, annotations=[Marker(), Measure(label='Size')]),
+            'other': Column(int, annotations={'metadata': {'measure': {'label': 'Size'}}}),
+        },
+    )
+    assert data.search_columns(annotation=Measure) == ['z', 'a']
+    assert data.require_column(annotation=Marker) == 'z'
+    assert data.require_column(annotation=Measure, column='a') == 'a'
+    assert data.require_column(annotation=Measure, where=lambda item: item.label == 'Time') == 'a'
+    assert data.search_columns(annotation=Measure, where=lambda item: False) == []
+    with pytest.raises(DatasetValidationError, match=r"Measure.*None.*\['z', 'a'\]"):
+        data.require_column(annotation=Measure)
+    with pytest.raises(DatasetValidationError, match=r"Measure.*'a'.*\['z'\]"):
+        data.require_column(annotation=Measure, where=lambda item: item.label == 'Size', column='a')
+    with pytest.raises(DatasetValidationError, match=r"Marker.*'absent'.*\['z'\]"):
+        data.require_column(annotation=Marker, column='absent')
+    with pytest.raises(DatasetValidationError, match='Measure'):
+        data.columns['other'].annotation(Measure)
+    with pytest.raises(DatasetValidationError, match='class'):
+        data.search_columns(annotation='measure')
+    dropped = data.with_df(data.df[['other']]).with_df(data.df)
+    with pytest.raises(DatasetValidationError, match=r'Measure.*\[\]'):
+        dropped.require_column(annotation=Measure)
+
+
+def test_model_serializers_preserve_omitted_null_and_nested_immutable_fields():
+    class Lookup(AnnotationValue):
+        key = 'lookup'
+        values: Mapping[str, str]
+        default: str | None = None
+
+        @field_validator('values')
+        @classmethod
+        def freeze(cls, values):
+            return MappingProxyType(dict(values))
+
+        @field_serializer('values')
+        def serialize_values(self, values):
+            return dict(values)
+
+        @model_serializer(mode='wrap')
+        def serialize(self, handler):
+            result = handler(self)
+            if 'default' not in self.model_fields_set:
+                result.pop('default')
+            return result
+
+    register_annotation_rules('synthetic', replace(RULES, column_annotations={'lookup': Lookup}))
+    source = {'z': 'last', '000': 'first'}
+    column = Column(int, annotations=[Lookup(values=source)])
+    update = column.with_annotations(lookup={'values': source, 'default': None})
+    source.clear()
+    data = Dataset(pd.DataFrame({'z': [1], 'a': [2]}), columns={'z': column, 'a': update})
+    restored = roundtrip(data.with_annotations(enabled=True))
+    lookup = restored.columns['z'].annotation(Lookup)
+    with pytest.raises(TypeError):
+        lookup.values['000'] = 'new'
+    lookup.model_fields_set.add('default')
+    restored.columns['a'].annotation(Lookup).model_fields_set.clear()
+    description = restored.describe()['columns']
+    assert list(description) == ['z', 'a']
+    assert 'default' not in description['z']['annotations']['lookup']
+    assert description['a']['annotations']['lookup']['default'] is None
+    values = description['z']['annotations']['lookup']['values']
+    assert list(values) == ['000', 'z']
+    values.clear()
+    assert lookup.values['000'] == 'first'
+    assert _description_bytes(restored) == _description_bytes(data.with_annotations(enabled=True))
+
+
+def test_string_enums_and_scalar_model_serialization():
+    class Unit(Enum):
+        INCH = 'inch'
+
+    class Stream(AnnotationValue):
+        key = 'stream'
+        name: str
+
+        @model_validator(mode='before')
+        @classmethod
+        def load(cls, value):
+            return {'name': value} if isinstance(value, str) else value
+
+        @model_serializer
+        def dump(self):
+            return self.name
+
+    register_annotation_rules(
+        'synthetic', replace(RULES, dataset_annotations={'unit': Unit}, column_annotations={'stream': Stream})
+    )
+    stream = Stream(name='input')
+    data = Dataset(
+        pd.DataFrame({'x': [1]}), columns={'x': Column(int, annotations=[stream])}, annotations={'unit': Unit.INCH}
+    )
+    description = data.describe()
+    assert description['columns']['x']['annotations'] == {'stream': 'input'}
+    assert description['annotations'] == {'unit': 'inch'}
+    restored = roundtrip(data)
+    assert restored.columns['x'].annotation(Stream) == stream
+    assert restored.annotations['unit'] is Unit.INCH
 
 
 def test_annotation_updates_are_complete_top_level_replacements():
-    column = Column(str, required=True, nullable=False, unique=True, annotations={'a': {'x': 1}, 'b': 2})
-    updated = column.with_annotations(a={'y': 3}, b=None)
-    assert updated.describe() == {**column.describe(), 'annotations': {'a': {'y': 3}, 'b': None}}
+    register_annotation_rules('synthetic', RULES)
+    measure = Measure(label='Original', inputs=('a',))
+    column = Column(str, required=True, nullable=False, unique=True, annotations=[measure, Marker()])
+    updated = column.with_annotations(measure={'label': 'Replacement'})
+    assert updated.describe() == {
+        **column.describe(),
+        'annotations': {'measure': {'label': 'Replacement', 'inputs': []}, 'marker': {}},
+    }
     data = Dataset(
         pd.DataFrame({'s': pd.Series(['s'], dtype='string')}),
         columns={'s': column},
-        annotations={'a': {'x': 1}, 'b': 2},
+        annotations={'measure': measure, 'choice': 's'},
     )
-    result = data.with_annotations(a={'y': Helper()}, b=None)
+    result = data.with_annotations(measure={'label': 'Replacement'}, choice=None)
     assert result.df is data.df
     assert result.columns == data.columns
-    assert result.describe()['annotations']['a']['y']['label'] == 'Count'
-    assert result.annotations['b'] is None
-    assert data.annotations['a']['x'] == 1
+    assert result.annotations['measure'] == updated.annotation(Measure) == Measure(label='Replacement')
+    assert result.annotations['choice'] is None
+    assert data.annotations['measure'] == column.annotation(Measure) == measure
 
 
 def test_inheritance_composition_strengthening_and_hook_order():
     calls = []
+    register_annotation_rules('synthetic', replace(RULES, dataset_annotations={'a': int, 'b': int}))
 
     class Base(Dataset):
         schema = Schema(columns={'id': Column(str), 'absent': Column(float)}, annotations={'a': 1})
@@ -260,9 +547,9 @@ def test_with_df_preserves_effective_descriptions_and_frame_identity():
 
     original = Example(
         pd.DataFrame({'id': pd.Series(['a'], dtype='string'), 'score': pd.Series([1], dtype='Int64')}),
-        columns={'score': Column(int, required=True, nullable=False, annotations={'custom': Helper()})},
+        columns={'score': Column(int, required=True, nullable=False, annotations={'metadata': {'custom': 'score'}})},
         primary_key='id',
-        annotations={'selected': 'id'},
+        annotations={'metadata': {'selected': 'id'}},
     )
     frame = original.df.copy()
     frame['new'] = pd.Series([True], dtype='boolean')
@@ -469,7 +756,7 @@ def test_nested_empty_all_null_and_empty_container_roundtrip(values):
 
 def test_write_is_deterministic_and_annotations_affect_payload():
     frame = pd.DataFrame({'x': pd.Series([1], dtype='Int64')})
-    data = Dataset(frame, annotations={'z': {'b': 2, 'a': 1}, 'a': [1]})
+    data = Dataset(frame, annotations={'metadata': {'z': {'b': 2, 'a': 1}, 'a': [1]}})
 
     def encoded(dataset):
         buffer = io.BytesIO()
@@ -477,8 +764,12 @@ def test_write_is_deterministic_and_annotations_affect_payload():
         return buffer.getvalue()
 
     assert encoded(data) == encoded(data)
-    assert encoded(data) == encoded(Dataset(frame, annotations={'a': [1], 'z': {'a': 1, 'b': 2}}))
-    assert encoded(data) != encoded(data.with_annotations(a=[2]))
+    assert encoded(data) == encoded(Dataset(frame, annotations={'metadata': {'a': [1], 'z': {'a': 1, 'b': 2}}}))
+    assert encoded(data) != encoded(data.with_annotations(metadata={'a': [2]}))
+    register_annotation_rules('synthetic', RULES)
+    typed = data.with_annotations(identifier=uuid4(), measure=Measure(label='Size', inputs=('z', 'a')))
+    assert encoded(typed) == encoded(roundtrip(typed))
+    assert encoded(typed) != encoded(typed.with_annotations(identifier=uuid4()))
 
 
 def test_write_dictionary_encodes_repeated_strings_in_larger_row_groups():
@@ -522,6 +813,42 @@ def external_payload(data, fields=None, arrays=None, metadata=None):
     pq.write_table(pa.Table.from_arrays(arrays, schema=schema), buffer)
     buffer.seek(0)
     return buffer
+
+
+def test_restore_rejects_a_missing_generated_annotation():
+    register_annotation_rules('synthetic', RULES)
+
+    @register_dataset_type
+    class Identified(Dataset):
+        def __init__(self, df, *, annotations=None, **kwargs):
+            annotations = {} if annotations is None else annotations
+            if 'identifier' not in annotations:
+                annotations['identifier'] = uuid4()
+            super().__init__(df, annotations=annotations, **kwargs)
+
+    data = Identified(pd.DataFrame({'x': [1]}))
+    assert roundtrip(data).annotations == data.annotations
+    description = data.describe()
+    del description['annotations']['identifier']
+    with pytest.raises(DatasetValidationError, match=r'read: Identified: Missing persisted.*identifier'):
+        read_dataset(external_payload(data, metadata={METADATA_KEY: json.dumps(description).encode()}))
+
+
+def test_corrupt_annotation_metadata_preserves_read_context():
+    register_annotation_rules('synthetic', RULES)
+    data = Dataset(pd.DataFrame({'x': [1]}), columns={'x': Column(int, annotations=[Marker()])})
+    raw = _description_bytes(data)
+    for invalid in (b'"marker":{"unknown":1}', b'"marker":[]', b'"unknown":{}', b'"metadata":{"number":1e400}'):
+        payload = external_payload(data, metadata={METADATA_KEY: raw.replace(b'"marker":{}', invalid)})
+        with pytest.raises(DatasetValidationError, match=r'read: Dataset: x: annotations\.') as caught:
+            read_dataset(payload)
+        assert caught.value.issues[0].column == 'x'
+    duplicate = raw.replace(b'"marker":{}', b'"marker":{},"marker":{}')
+    with pytest.raises(DatasetValidationError, match='Duplicate description key'):
+        read_dataset(external_payload(data, metadata={METADATA_KEY: duplicate}))
+    registry._rules.clear()
+    with pytest.raises(DatasetValidationError, match=r'annotations\.marker.*provider'):
+        read_dataset(external_payload(data))
 
 
 def test_plain_parquet_unknown_types_malformed_json_and_physical_mismatch():
@@ -648,7 +975,8 @@ def test_nested_datetimes_and_integer_range():
 
 
 def test_path_codec_roundtrip_and_full_validation_never_mutates_description(tmp_path):
-    dataset = Dataset(pd.DataFrame({'x': pd.Series([], dtype='Int64')}), annotations={'a': Helper()})
+    register_annotation_rules('synthetic', RULES)
+    dataset = Dataset(pd.DataFrame({'x': pd.Series([], dtype='Int64')}), annotations={'measure': Measure(label='Size')})
     original = dataset.describe()
     destination = tmp_path / 'dataset.parquet'
     write_dataset(dataset, destination)
@@ -661,11 +989,11 @@ def test_annotation_cycles_and_non_json_tuples_are_rejected():
     cycle = []
     cycle.append(cycle)
     for value in (cycle, (1, 2)):
-        with pytest.raises(DatasetValidationError, match=r'annotations\.bad'):
-            Column(str, annotations={'bad': value})
+        with pytest.raises(DatasetValidationError, match=r'annotations\.metadata\.bad'):
+            Column(str, annotations={'metadata': {'bad': value}})
     repeated = [1]
-    column = Column(str, annotations={'a': repeated, 'b': repeated})
-    assert column.describe()['annotations'] == {'a': [1], 'b': [1]}
+    column = Column(str, annotations={'metadata': {'a': repeated, 'b': repeated}})
+    assert column.describe()['annotations'] == {'metadata': {'a': [1], 'b': [1]}}
     copied = Column(str, annotations=column.annotations)
     assert copied == column
 

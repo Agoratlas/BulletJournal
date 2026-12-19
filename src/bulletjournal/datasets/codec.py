@@ -1,7 +1,6 @@
 """Deterministic explicit Arrow/Parquet codec for typed datasets."""
 
 import json
-from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO
 
@@ -41,20 +40,8 @@ def arrow_dtype(logical, number_type=None):
     return pa.map_(arrow_dtype(logical.key), pa.field('value', child, nullable=logical.nullable))
 
 
-def _sorted_annotations(value):
-    if isinstance(value, Mapping):
-        return {key: _sorted_annotations(value[key]) for key in sorted(value)}
-    if isinstance(value, list):
-        return [_sorted_annotations(item) for item in value]
-    return value
-
-
 def _description_bytes(dataset):
-    description = dataset.describe()
-    description['annotations'] = _sorted_annotations(description['annotations'])
-    for column in description['columns'].values():
-        column['annotations'] = _sorted_annotations(column['annotations'])
-    return json.dumps(description, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    return json.dumps(dataset.describe(), ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
 
 
 def _encode_value(value, logical):
@@ -151,21 +138,28 @@ def _parse_description(raw):
         or (description['primary_key'] is not None and not isinstance(description['primary_key'], str))
     ):
         raise DatasetValidationError('Malformed dataset type/columns', code='description')
+    return description
+
+
+def _parse_columns(specs):
     columns = {}
-    for name, spec in description['columns'].items():
+    for name, spec in specs.items():
         if not isinstance(spec, dict) or set(spec) != {'dtype', 'required', 'nullable', 'unique', 'annotations'}:
             raise DatasetValidationError('Malformed column specification', column=name, code='description')
         if not isinstance(spec['annotations'], dict):
             raise DatasetValidationError('Column annotations must be a JSON object', column=name, code='description')
-        logical = dtype_from_description(spec['dtype'])
-        columns[name] = Column(
-            logical.python_type(),
-            required=spec['required'],
-            nullable=spec['nullable'],
-            unique=spec['unique'],
-            annotations=spec['annotations'],
-        )
-    return description, columns
+        try:
+            logical = dtype_from_description(spec['dtype'])
+            columns[name] = Column(
+                logical.python_type(),
+                required=spec['required'],
+                nullable=spec['nullable'],
+                unique=spec['unique'],
+                annotations=spec['annotations'],
+            )
+        except DatasetValidationError as exc:
+            raise DatasetValidationError(str(exc), column=name, code=exc.issues[0].code) from exc
+    return columns
 
 
 def _decode_value(value, logical, nullable, path):
@@ -208,9 +202,10 @@ def read_dataset(source: str | Path | BinaryIO) -> Dataset:
                 'Parquet has no bulletjournal.dataset description; import this plain table explicitly as a DataFrame',
                 code='description',
             )
-        description, columns = _parse_description(metadata[METADATA_KEY])
+        description = _parse_description(metadata[METADATA_KEY])
         concrete_name = description['type']
         cls = get_dataset_type(concrete_name)
+        columns = _parse_columns(description['columns'])
         if len(set(table.column_names)) != len(table.column_names):
             raise DatasetValidationError('Duplicate physical columns', code='physical_schema')
         frame_columns = {}
@@ -246,9 +241,14 @@ def read_dataset(source: str | Path | BinaryIO) -> Dataset:
             }[kind]
             frame_columns[field.name] = pd.Series(values, dtype=dtype)
         frame = pd.DataFrame(frame_columns, index=pd.RangeIndex(table.num_rows))
+        persisted = set(description['annotations'])
         dataset = cls(
             frame, columns=columns, primary_key=description['primary_key'], annotations=description['annotations']
         )
+        # Defaults generated for new instances must never replace lost persisted values.
+        missing = dataset.annotations.keys() - persisted
+        if missing:
+            raise DatasetValidationError(f'Missing persisted dataset annotations: {sorted(missing)}', code='annotation')
         validate_dataset_values(dataset)
         return dataset
     except DatasetValidationError as exc:

@@ -34,7 +34,7 @@ def _():
         description='Movie dataset.',
     )
     movies_df = movies.df
-    runtime_unit = movies.columns['duration'].annotations['unit']
+    runtime_unit = movies.columns['duration'].annotations['metadata']['unit']
     return movies_df, runtime_unit
 
 

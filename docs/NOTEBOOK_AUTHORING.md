@@ -47,8 +47,8 @@ filtered = frame.loc[frame['value'].notna()]
 artifacts.push(readings.with_df(filtered), name='readings', data_type=Dataset)
 ```
 
-Column annotations can describe units, identifier domains, or other application
-metadata. For example, create a Dataset from an existing frame:
+Use `metadata` for arbitrary JSON data at dataset or column scope. This example
+works with the editor alone:
 
 ```python
 from bulletjournal.datasets import Column, Dataset
@@ -58,21 +58,48 @@ readings = Dataset(
     primary_key='reading_id',
     columns={
         'reading_id': Column(str, required=True, nullable=False,
-                             annotations={'domain': 'example:reading'}),
-        'value': Column(float, annotations={'unit': 'degrees Celsius'}),
+                             annotations={'metadata': {'domain': 'example:reading'}}),
+        'value': Column(float, annotations={'metadata': {'unit': 'degrees Celsius'}}),
     },
+    annotations={'metadata': {'row_description': 'One reading per sensor.'}},
 )
 ```
 
-Provider classes define their own column guarantees and validation rules and are
-discovered through `bulletjournal.datasets` entry points.
+Every other annotation key needs an installed [dataset provider](ARCHITECTURE.md#dataset-providers).
+The provider defines typed values, applicability and validation. For example,
+with the `Measure` provider from that guide:
+
+```python
+from sensors.datasets import Measure
+
+measured = readings.with_df(readings.df, column_updates={
+    'value': Column(float, annotations=[Measure(unit='degrees Celsius')]),
+})
+for name in measured.search_columns(annotation=Measure):
+    print(name, measured.columns[name].annotation(Measure).unit)
+
+temperature = measured.require_column(
+    annotation=Measure, where=lambda measure: measure.unit == 'degrees Celsius',
+)
+measured = measured.with_annotations(selected_measure=temperature)
+```
+
+`search_columns` returns physical names in frame order. The optional `where`
+predicate only sees instances of the requested class. `require_column` raises
+unless exactly one name matches, or you pass a matching `column=` explicitly.
+`column.annotation(Measure)` raises when absent. A column can have several
+different annotations, each key at most once. Keyed input such as
+`{'measure': {'unit': 'degrees Celsius'}}` reconstructs the same typed value.
+The `annotations` mappings are read-only; `describe()` returns a detached JSON
+description suitable for inspection or export.
 
 The class schema lists its possible columns. The instance description and Parquet
 metadata describe only physical columns. `with_df` preserves the subtype, primary
 key and descriptors for retained columns, even when a row filter returns no rows.
 Dropping a column discards its descriptor; adding the same name later uses its
 class default or dtype inference. Use `column_updates` for complete replacements
-and `column.with_annotations(...)` to update only selected annotation keys.
+and `column.with_annotations(...)` or `dataset.with_annotations(...)` to replace
+individual top-level values in full. Dataset annotation updates share the frame.
 Ambiguous object and nested columns need explicit `Column` specifications.
 Copy a shared frame before editing it. Construction checks descriptions and bindings;
 publishing and loading fully validate current row values through the Parquet codec.
