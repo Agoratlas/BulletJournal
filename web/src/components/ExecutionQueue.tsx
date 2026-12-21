@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatDurationSeconds } from '../lib/helpers'
 import type { NodeRecord } from '../lib/types'
-import { Play, Stop } from './Icons'
+import { Stop } from './Icons'
 
 export function ExecutionCancelButton({ node, onCancel }: { node: NodeRecord; onCancel: (node: NodeRecord) => void }) {
   const running = node.orchestrator_state?.status === 'running'
   const label = running ? `Stop ${node.title}` : `Remove ${node.title} from queue`
-  const Icon = running ? Stop : Play
   return (
     <button type="button" className={`round-node-action nodrag nopan ${running ? 'stop-action' : 'queued-action'}`}
       title={label} aria-label={label} onDoubleClick={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); onCancel(node) }}>
-      <Icon width={20} height={20} />
+      <Stop width={20} height={20} />
     </button>
   )
 }
